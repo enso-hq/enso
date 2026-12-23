@@ -12,8 +12,7 @@ import SwiftUI
 //
 // Ported from internal-docs/2026-11-09-themes-and-settings/space-themes/fidget/blob.html
 // (interaction + physics). The drop is a flat, solid disc in the colour under it with a white
-// ring and a contact shadow (`SolidDrop`); it still squashes with the jelly. It used to be a Metal
-// glass lens (SpaceColourPadGlass.metal, `ensoColourPadGlass`), which is no longer drawn.
+// ring and a contact shadow (`SolidDrop`); it still squashes with the jelly.
 //
 // Portable on purpose: no Enso types. Everything except `SpaceColourPad` itself is `private` to
 // this file. The Edit Space sheet (SidebarView.swift, `SpaceEditorSheet`) wires it to the store.
@@ -29,36 +28,15 @@ import SwiftUI
 // Cancel) with a small hop, unless the user is mid-gesture.
 
 struct SpaceColourPad: View {
-    static let defaultHueNames = ["Blue", "Purple", "Pink", "Red", "Orange", "Yellow", "Green", "Teal", "Graphite"]
     static let strengthNames = ["No colour", "Subtle", "Medium", "Strong"]
 
     var hue: Double
     var strength: Double
     /// Pad colour at any continuous point. Sampled once per size/appearance into a bitmap.
     var swatch: (_ hue: Double, _ strength: Double) -> Color
-    /// The vivid colour of a hue. Unused by the solid drop (it was the glass tint); kept for callers.
-    var accent: ((_ hue: Double) -> Color)?
     var hueNames: [String]
     var onChange: (_ hue: Double, _ strength: Double) -> Void
     var onCommit: (_ hue: Int, _ strength: Int) -> Void
-
-    init(
-        hue: Double,
-        strength: Double,
-        swatch: @escaping (_ hue: Double, _ strength: Double) -> Color,
-        accent: ((_ hue: Double) -> Color)? = nil,
-        hueNames: [String] = SpaceColourPad.defaultHueNames,
-        onChange: @escaping (_ hue: Double, _ strength: Double) -> Void,
-        onCommit: @escaping (_ hue: Int, _ strength: Int) -> Void
-    ) {
-        self.hue = hue
-        self.strength = strength
-        self.swatch = swatch
-        self.accent = accent
-        self.hueNames = hueNames
-        self.onChange = onChange
-        self.onCommit = onCommit
-    }
 
     @State private var model = PadModel()
     @State private var pushedCursor: NSCursor?

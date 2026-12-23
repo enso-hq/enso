@@ -575,7 +575,6 @@ struct TerminalSession: Identifiable, Hashable, Codable {
     var title: String
     var titleOrigin: TitleOrigin
     var workingDirectory: String
-    var branch: String?
     var status: Status
     var accent: SessionAccent
     var lastActivity: Date
@@ -616,7 +615,7 @@ struct TerminalSession: Identifiable, Hashable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, titleOrigin, workingDirectory, branch, status, accent, lastActivity,
+        case id, title, titleOrigin, workingDirectory, status, accent, lastActivity,
              isSleeping, sleepingProcess, sleepingFontSize, externalTerminal
     }
 
@@ -625,7 +624,6 @@ struct TerminalSession: Identifiable, Hashable, Codable {
         title: String,
         titleOrigin: TitleOrigin = .shell,
         workingDirectory: String,
-        branch: String? = nil,
         status: Status = .running,
         accent: SessionAccent = .blue,
         lastActivity: Date = .now,
@@ -637,7 +635,6 @@ struct TerminalSession: Identifiable, Hashable, Codable {
         self.title = title
         self.titleOrigin = titleOrigin
         self.workingDirectory = workingDirectory
-        self.branch = branch
         self.status = status
         self.accent = accent
         self.lastActivity = lastActivity
@@ -653,7 +650,6 @@ struct TerminalSession: Identifiable, Hashable, Codable {
         // Absent in pre-auto-naming state files.
         titleOrigin = try container.decodeIfPresent(TitleOrigin.self, forKey: .titleOrigin) ?? .shell
         workingDirectory = try container.decode(String.self, forKey: .workingDirectory)
-        branch = try container.decodeIfPresent(String.self, forKey: .branch)
         status = try container.decode(Status.self, forKey: .status)
         accent = try container.decode(SessionAccent.self, forKey: .accent)
         lastActivity = try container.decode(Date.self, forKey: .lastActivity)
@@ -677,27 +673,6 @@ enum SessionAccent: String, CaseIterable, Hashable, Codable {
     case orange
     case pink
     case violet
-
-    /// Jewel tones tuned for the dark frosted sidebar, plus deeper variants for
-    /// the light sidebar. The pale dark-mode tones have almost no contrast on a
-    /// light background, so light mode resolves to saturated, darker versions.
-    var color: Color {
-        let pair = hexPair
-        return Color(nsColor: Theme.dynamic(
-            dark: NSColor(hex: pair.dark),
-            light: NSColor(hex: pair.light)
-        ))
-    }
-
-    private var hexPair: (dark: UInt32, light: UInt32) {
-        switch self {
-        case .blue: (0x6FA8FF, 0x2F6FE0)
-        case .green: (0x5BD9A9, 0x12A176)
-        case .orange: (0xFFB454, 0xD97D0F)
-        case .pink: (0xFF7EB6, 0xDE3F86)
-        case .violet: (0xB18CFF, 0x7B4DE0)
-        }
-    }
 
     static func cycling(index: Int) -> SessionAccent {
         let accents = Self.allCases

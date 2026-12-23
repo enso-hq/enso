@@ -70,7 +70,6 @@
 		A1SDBCHR012FD810C30001BF12 /* SidebarChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1SDBCHR022FD810C30001BF12 /* SidebarChrome.swift */; };
 		A1WHTNEW012FD810C30001BF12 /* WhatsNewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1WHTNEW022FD810C30001BF12 /* WhatsNewSheet.swift */; };
 		A1SCPAD0012FD810C30001BF12 /* SpaceColourPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1SCPAD0022FD810C30001BF12 /* SpaceColourPad.swift */; };
-		A1SCPAD0032FD810C30001BF12 /* SpaceColourPadGlass.metal in Sources */ = {isa = PBXBuildFile; fileRef = A1SCPAD0042FD810C30001BF12 /* SpaceColourPadGlass.metal */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -156,7 +155,6 @@
 		A1SDBCHR022FD810C30001BF12 /* SidebarChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarChrome.swift; sourceTree = "<group>"; };
 		A1WHTNEW022FD810C30001BF12 /* WhatsNewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhatsNewSheet.swift; sourceTree = "<group>"; };
 		A1SCPAD0022FD810C30001BF12 /* SpaceColourPad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceColourPad.swift; sourceTree = "<group>"; };
-		A1SCPAD0042FD810C30001BF12 /* SpaceColourPadGlass.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = SpaceColourPadGlass.metal; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -344,7 +342,6 @@
 				A1UPDCRD022FD810C30001BF12 /* UpdateCardView.swift */,
 				A1WHTNEW022FD810C30001BF12 /* WhatsNewSheet.swift */,
 				A1SCPAD0022FD810C30001BF12 /* SpaceColourPad.swift */,
-				A1SCPAD0042FD810C30001BF12 /* SpaceColourPadGlass.metal */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -567,7 +564,6 @@
 				A1UPDCRD012FD810C30001BF12 /* UpdateCardView.swift in Sources */,
 				A1WHTNEW012FD810C30001BF12 /* WhatsNewSheet.swift in Sources */,
 				A1SCPAD0012FD810C30001BF12 /* SpaceColourPad.swift in Sources */,
-				A1SCPAD0032FD810C30001BF12 /* SpaceColourPadGlass.metal in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

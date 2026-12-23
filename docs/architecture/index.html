@@ -221,12 +221,12 @@
                 <div class="fp-name">QuitGuard.swift</div>
                 <div class="fp-path"><code>macos/Enso/App/QuitGuard.swift</code></div>
               </div>
-              <div class="fp-meta"><span class="loc">123 lines</span><div class="locbar"><i style="width:5%"></i></div></div>
+              <div class="fp-meta"><span class="loc">108 lines</span><div class="locbar"><i style="width:5%"></i></div></div>
             </div>
-            <p class="fp-what">The "Quit Enso? You have running sessions" confirmation dialog.</p>
+            <p class="fp-what">Notes which tabs had an agent running when you quit.</p>
             <div class="file-deep">
               <span class="deep-label">The real deal</span>
-              <p>Quitting kills every live shell, so any quit path (⌘Q, menu, Dock) with sessions running shows a native modal alert first. It runs <em>modally on purpose</em>: <code>NSApp.terminate</code> asks "should I terminate?" synchronously, and blocking on the answer means there's no messy async quit-state to track.</p>
+              <p>Quitting never asks, because every tab's program keeps running in Enso Server. On the way out it writes the quit snapshot: which tabs were running an agent. The snapshot simply <em>existing</em> is how the next launch tells a clean quit from a crash.</p>
             </div>
           </div>
 
@@ -425,12 +425,12 @@
                 <div class="fp-name">ForegroundProcessResolver.swift</div>
                 <div class="fp-path"><code>macos/Enso/Services/ForegroundProcessResolver.swift</code></div>
               </div>
-              <div class="fp-meta"><span class="loc">307 lines</span><div class="locbar"><i style="width:13%"></i></div></div>
+              <div class="fp-meta"><span class="loc">31 lines</span><div class="locbar"><i style="width:1%"></i></div></div>
             </div>
-            <p class="fp-what">Smart tabs · walks the process table to find what's actually running in a tab's pty.</p>
+            <p class="fp-what">Smart tabs · the shape of the answer to "what is running in this tab?".</p>
             <div class="file-deep">
               <span class="deep-label">The real deal</span>
-              <p>Uses Darwin syscalls to walk from the shell pid to the pty's foreground process, producing the input for <code>TabProcess.detect</code>. The syscalls hide behind a protocol so the pid-walking logic is unit-testable without spawning live processes — a pattern worth stealing.</p>
+              <p>Enso Server owns each tab's pty, so it reports the foreground program and the app no longer reads the process table. This file holds the result (<em>unresolved</em>, <em>idle</em> or <em>running</em>), which feeds <code>TabProcess.detect</code>, and the tab marker put in every shell's environment.</p>
             </div>
           </div>
 
@@ -706,7 +706,7 @@
           <ol>
             <li><b>You run <code>claude</code> in a tab.</b> Two independent detectors wake up.</li>
             <li><b>Signal one: the title.</b> The shell's integration emits a title event; libghostty passes it up through <code>Ghostty/GhosttySurfaceView.swift</code>'s callbacks.</li>
-            <li><b>Signal two: the process table.</b> <code>Services/ForegroundProcessResolver.swift</code> walks from the shell's pid to the pty's foreground process and finds a process literally named <code>claude</code>.</li>
+            <li><b>Signal two: Enso Server.</b> It owns the tab's pty, so it reports that the program in the foreground is named <code>claude</code>.</li>
             <li><b>The verdict.</b> <code>Models/TabProcess.swift</code> combines both signals: this is a known agent → use the Claude brand mark.</li>
             <li><b>The sidebar updates.</b> The tab row's badge swaps to the Claude logo; the palette and ⌃Tab switcher show the same thing via <code>Views/RowProcessBadge.swift</code>.</li>
             <li><b>Bonus: the name.</b> Once the shell shows real activity, <code>Services/TabAutoNamer.swift</code> asks the claude CLI for a two-or-three-word summary and renames the tab — once, and never over a name you typed yourself.</li>
@@ -726,8 +726,8 @@
         <div class="flow">
           <ol>
             <li><b>While you work,</b> the <code>claude</code> you're running is actually a wrapper shim (installed by <code>Services/AgentShimInstaller.swift</code>) that appends launch/session events to <code>agent-sessions/&lt;tab-uuid&gt;.jsonl</code>.</li>
-            <li><b>You press ⌘Q.</b> <code>App/QuitGuard.swift</code> counts live sessions and shows the confirmation alert. You say quit.</li>
-            <li><b>A snapshot drops.</b> A quit snapshot (defined in <code>Services/AgentSessionAdapter.swift</code>) records which tabs had agents running — this is how the next launch distinguishes a clean quit from a crash.</li>
+            <li><b>You press ⌘Q.</b> Enso quits without asking: the programs in your tabs keep running in Enso Server.</li>
+            <li><b>A snapshot drops.</b> <code>App/QuitGuard.swift</code> writes a quit snapshot (defined in <code>Services/AgentSessionAdapter.swift</code>) that records which tabs had agents running — this is how the next launch distinguishes a clean quit from a crash.</li>
             <li><b>Next launch.</b> <code>Services/AgentSessionStore.swift</code> compacts each JSONL file to its latest session and — checking the snapshot and your Settings toggle — decides which tabs should resume.</li>
             <li><b>The command is scrubbed.</b> <code>Services/AgentLaunchSanitizer.swift</code> filters the recorded argv: keep <code>--model</code>, drop the old <code>--resume</code>, abandon entirely if it was a one-shot <code>-p</code> run.</li>
             <li><b>Resurrection.</b> The tab's new shell launches <code>claude --resume &lt;session&gt;</code> and your conversation continues where it left off.</li>

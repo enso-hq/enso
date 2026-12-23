@@ -185,7 +185,7 @@ the uuid exists under `~/.codex/sessions/` (bounded glob). Resume command:
 
 ## Quit snapshot
 
-In `QuitGuard.consentsToTerminate()`, after the user confirms: write
+In `QuitGuard.writeQuitSnapshot()`, on every quit (quitting never asks): write
 `<app support>/agent-sessions/.quit-snapshot.json` —
 `{"ts":..., "tabs":{"<tab-uuid>":"claude"|"codex"|...}}` from each live session's
 `runningProcess` (the existing foreground-process detection). Consumed (deleted) after

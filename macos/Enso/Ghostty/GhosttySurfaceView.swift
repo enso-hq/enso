@@ -66,7 +66,6 @@ final class GhosttySurfaceView: NSView, NSTextInputClient {
     init(
         workingDirectory: String,
         environmentVariables: [String: String] = [:],
-        initialInput: String? = nil,
         command: String? = nil,
         fontSize: Float? = nil
     ) {
@@ -76,7 +75,6 @@ final class GhosttySurfaceView: NSView, NSTextInputClient {
         createSurface(
             workingDirectory: workingDirectory,
             environmentVariables: environmentVariables,
-            initialInput: initialInput,
             command: command,
             fontSize: fontSize
         )
@@ -99,7 +97,6 @@ final class GhosttySurfaceView: NSView, NSTextInputClient {
     private func createSurface(
         workingDirectory: String,
         environmentVariables: [String: String],
-        initialInput: String?,
         command: String?,
         fontSize: Float?
     ) {
@@ -133,12 +130,6 @@ final class GhosttySurfaceView: NSView, NSTextInputClient {
         }
 
         config.working_directory = cString((workingDirectory as NSString).expandingTildeInPath)
-        if let initialInput, !initialInput.isEmpty {
-            // Typed into the PTY at spawn: a restored agent's resume command
-            // shows up in the terminal exactly as if the user ran it.
-            config.initial_input = cString(initialInput)
-        }
-
         if let command, !command.isEmpty {
             // Runs in place of the login shell (an `enso attach` to the tab's server terminal).
             config.command = cString(command)

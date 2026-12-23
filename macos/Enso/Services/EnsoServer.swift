@@ -18,10 +18,6 @@ enum EnsoServer {
     static let restoreKey = "ENSO_ATTACH_RESTORE"
     static let externalKey = "ENSO_ATTACH_EXTERNAL"
 
-    /// Read by the quit guard: with every program in the core, a quit only
-    /// detaches, so it never asks.
-    nonisolated static let quitEndsNothing = true
-
     /// The server terminal name for a tab: 1-32 of a-z 0-9 - _.
     static func terminalName(for id: UUID) -> String {
         "enso-" + id.uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(12)
@@ -77,11 +73,13 @@ enum EnsoServer {
             let candidates = [installed, realHome + "/Library/Caches/enso-server/target/debug/enso-server"]
             return candidates.first { files.isExecutableFile(atPath: $0) } ?? candidates[0]
         }
-        if let have = version(of: installed) {
+        var current = version(of: installed)
+        if let have = current {
             // Never backwards: another channel may have installed a newer one.
             if older(have, than: shipped) {
                 let said = run(installed, ["update", "--from", bundled], timeout: 90)
                 NSLog("Enso Server: update \(have) -> \(shipped): \(said ?? "no answer")")
+                current = version(of: installed)
             }
         } else {
             // The installer links the command into ~/.local/bin, which most
@@ -89,8 +87,9 @@ enum EnsoServer {
             try? files.createDirectory(atPath: realHome + "/.local/bin", withIntermediateDirectories: true)
             let said = run(bundled, ["--enso-install-bundle", bundled, installed], timeout: 90)
             NSLog("Enso Server: install \(shipped): \(said ?? "no answer")")
+            current = version(of: installed)
         }
-        guard let now = version(of: installed) else {
+        guard let now = current else {
             // The install did not take (a read-only home, a damaged copy).
             // Tabs still work from the copy inside the app.
             NSLog("Enso Server: no working install at \(installed); running the bundled copy")
@@ -137,12 +136,17 @@ enum EnsoServer {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
+        // Not waitUntilExit(): it returns some 70 ms after the command is
+        // gone, and a launch runs several in a row on the main thread. The
+        // handler never runs on the main queue, which is blocked below.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         guard (try? process.run()) != nil else { return nil }
         let answer = LineBuffer()
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
             answer.data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+            exited.wait()
             done.signal()
         }
         guard done.wait(timeout: .now() + timeout) == .success else {
@@ -343,17 +347,6 @@ enum EnsoServer {
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         return process
-    }
-
-    /// A failed inventory is not an empty one. Never expire tabs on a guess.
-    static func liveTerminalNames() async -> Set<String>? {
-        let path = serverPath
-        return await Task.detached(priority: .utility) {
-            guard let reply = run(path, ["ls", "--json"], timeout: 5),
-                  let object = try? JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any],
-                  let rows = object["terminals"] as? [[String: Any]] else { return nil }
-            return Set(rows.flatMap { [$0["name"] as? String, $0["address"] as? String].compactMap { $0 } })
-        }.value
     }
 
     /// Only a confirmed shell exit may remove a tab. An interrupted attach

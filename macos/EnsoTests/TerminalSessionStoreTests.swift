@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import Enso
@@ -1270,5 +1271,119 @@ struct PersistedStateSchemaTests {
         )
         let oldState = try #require(TerminalSessionStore.decodeState(from: preCollapse))
         #expect(oldState.collapsedFolderIDs == nil)
+    }
+}
+
+/// Shell titles: the first lands at once, those right behind it wait for the
+/// interval, and only the newest of them lands.
+@MainActor
+struct ShellTitleTests {
+    private let tab = TerminalSession(title: "Terminal", workingDirectory: "~")
+
+    private func makeStore() -> TerminalSessionStore {
+        TerminalSessionStore(
+            spaces: [SidebarSpace(name: "Main", tabs: [tab, TerminalSession(title: "other", workingDirectory: "~")])],
+            persistToDisk: false
+        )
+    }
+
+    private func shown(_ store: TerminalSessionStore) -> TerminalSession? {
+        store.sessions.first { $0.id == tab.id }
+    }
+
+    @Test func aBurstShowsItsFirstTitleThenItsLast() async throws {
+        let store = makeStore()
+        for step in 1...20 { store.applyShellTitle(tab.id, title: "step \(step)") }
+        #expect(shown(store)?.title == "step 1")
+
+        for _ in 0..<50 where shown(store)?.title != "step 20" {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(shown(store)?.title == "step 20")
+    }
+
+    @Test func aTitleThatReturnsReplacesTheHeldOne() {
+        let store = makeStore()
+        for title in ["one", "two", "one"] { store.applyShellTitle(tab.id, title: title) }
+        store.settleTitles()
+        #expect(shown(store)?.title == "one")
+    }
+
+    @Test func processDetectionDoesNotWait() {
+        let store = makeStore()
+        store.applyShellTitle(tab.id, title: "ls")
+        store.applyShellTitle(tab.id, title: "claude --continue")
+        #expect(shown(store)?.title == "ls")
+        #expect(shown(store)?.runningProcess == .claude)
+        store.applyShellTitle(tab.id, title: "~/project")
+        #expect(shown(store)?.runningProcess == nil)
+    }
+
+    @Test func aRenameBeatsTheHeldTitle() throws {
+        let store = makeStore()
+        store.applyShellTitle(tab.id, title: "one")
+        store.applyShellTitle(tab.id, title: "two")
+        store.rename(tab, to: "mine")
+        store.settleTitles()
+        #expect(shown(store)?.title == "mine")
+    }
+
+    @Test func aSleepingTabKeepsItsLastTitle() {
+        let store = makeStore()
+        store.applyShellTitle(tab.id, title: "one")
+        store.applyShellTitle(tab.id, title: "two")
+        store.putToSleep(sessionID: tab.id)
+        #expect(shown(store)?.title == "two")
+        #expect(shown(store)?.isSleeping == true)
+    }
+
+    @Test func aClosedTabDropsItsHeldTitle() {
+        let store = makeStore()
+        store.applyShellTitle(tab.id, title: "one")
+        store.applyShellTitle(tab.id, title: "two")
+        store.close(sessionID: tab.id)
+        store.settleTitles()
+        #expect(store.sessions.map(\.title) == ["other"])
+    }
+}
+
+/// The sidebar's width is written once a resize is done, not on its every step.
+@MainActor
+struct SidebarWidthTests {
+    @Test func aResizeIsSavedOnlyWhenAsked() {
+        let defaults = UserDefaults.standard
+        let before = defaults.object(forKey: "sidebarWidth")
+        defer { defaults.set(before, forKey: "sidebarWidth") }
+        defaults.set(210.0, forKey: "sidebarWidth")
+        let store = TerminalSessionStore(spaces: [SidebarSpace(name: "Main")], persistToDisk: false)
+
+        store.setSidebarWidth(300)
+        store.setSidebarWidth(320)
+        #expect(store.sidebarWidth == 320)
+        #expect(defaults.double(forKey: "sidebarWidth") == 210)
+        store.saveSidebarWidth()
+        #expect(defaults.double(forKey: "sidebarWidth") == 320)
+    }
+}
+
+/// A change to one tab publishes the store once, whichever space it is in.
+@MainActor
+struct StorePublishTests {
+    @Test func aTabUpdatePublishesOnce() {
+        let tabs = (1...4).map { TerminalSession(title: "tab \($0)", workingDirectory: "~") }
+        let store = TerminalSessionStore(
+            spaces: tabs.map { SidebarSpace(name: $0.title, tabs: [$0]) }, persistToDisk: false
+        )
+        var publishes = 0
+        let counting = store.objectWillChange.sink { publishes += 1 }
+        defer { counting.cancel() }
+
+        store.applyShellTitle(tabs[3].id, title: "new")
+        #expect(publishes == 1)
+        #expect(store.sessions.map(\.title) == ["tab 1", "tab 2", "tab 3", "new"])
+
+        store.updateWorkingDirectory(tabs[3].id, to: "/tmp")
+        #expect(publishes == 2)
+        #expect(store.spaces[3].sessions.first?.workingDirectory == "/tmp")
     }
 }

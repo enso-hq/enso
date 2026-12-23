@@ -80,7 +80,7 @@ struct SidebarView: View {
         SpacePagerRepresentable(
             pager: spacePager,
             store: store,
-            spaces: store.spaces,
+            pages: store.spaces.map { SpacePageInputs(space: $0, store: store) },
             activeSpaceID: store.activeSpaceID,
             pageWidth: pageWidth,
             fadesAtFoot: pagerRunsUnderFooter,
@@ -153,7 +153,6 @@ enum SlideTuning {
     static let bounce: CGFloat = 0.12
     static let duration: TimeInterval = 0.25
     static let fade: CGFloat = 0.30
-    static let blur: CGFloat = 0
 }
 
 /// Moves the space pages as one Core Animation layer, so neither a swipe nor
@@ -194,6 +193,7 @@ final class SpacePager {
     fileprivate weak var store: TerminalSessionStore?
 
     private var spaces: [SidebarSpace] = []
+    private var inputs: [SidebarSpace.ID: SpacePageInputs] = [:]
     private var hosts: [SidebarSpace.ID: NSHostingView<SpacePage>] = [:]
     private var pageWidth: CGFloat = 0
 
@@ -207,8 +207,6 @@ final class SpacePager {
     private var trackedPosition: CGFloat = 0
     /// The running spring, in pages, for carrying its speed into the next one.
     private var activeSlide: (spring: Spring, start: CFTimeInterval, from: CGFloat, to: CGFloat, velocity: CGFloat)?
-    private var blurClear: DispatchWorkItem?
-    private var hasBlurFilters = false
 
     private var pendingCommit: DispatchWorkItem?
     private var pendingSpaceID: SidebarSpace.ID?
@@ -223,7 +221,6 @@ final class SpacePager {
             trackedPosition = trackingStart
             isTracking = true
             view?.ignoresClicks = true
-            prepareBlur()
         }
         var offset = translation
         if (offset > 0 && targetIndex == 0) || (offset < 0 && targetIndex == spaces.count - 1) {
@@ -297,7 +294,6 @@ final class SpacePager {
         let distance = target - from
         let moves = abs(distance) > 0.0005
         let duration = SlideTuning.duration
-        prepareBlur()
         // The spring's velocity is in full journeys per second.
         let journeys = moves ? min(50, max(-50, startVelocity / distance)) : 0
 
@@ -306,12 +302,10 @@ final class SpacePager {
         // The model jumps to the end; the animations play back the way there.
         layoutPages()
         stripLayer.transform = CATransform3DIdentity
-        var settle: CFTimeInterval = 0
         if moves {
             let motion = springAnimation(
                 "transform.translation.x", from: distance * pageWidth, to: 0, duration: duration, journeys: journeys
             )
-            settle = motion.settlingDuration
             stripLayer.add(motion, forKey: Self.motionKey)
         }
         for (pageIndex, space) in spaces.enumerated() {
@@ -325,17 +319,6 @@ final class SpacePager {
                     forKey: Self.motionKey
                 )
             }
-            if SlideTuning.blur > 0 {
-                let blurStart = Self.blurRadius(page: pageIndex, position: from)
-                let blurEnd = Self.blurRadius(page: pageIndex, position: target)
-                setBlur(on: host, radius: blurEnd)
-                if abs(blurStart - blurEnd) > 0.01 {
-                    host.layer?.add(
-                        springAnimation(Self.blurKeyPath, from: blurStart, to: blurEnd, duration: duration, journeys: journeys),
-                        forKey: Self.blurMotionKey
-                    )
-                }
-            }
         }
         CATransaction.commit()
         if flushes {
@@ -346,7 +329,6 @@ final class SpacePager {
         activeSlide = moves
             ? (Spring(duration: duration, bounce: SlideTuning.bounce), CACurrentMediaTime(), from, target, startVelocity)
             : nil
-        scheduleBlurClear(after: settle)
     }
 
     /// A mouse-down on a settling page. The model is already at the destination,
@@ -362,10 +344,7 @@ final class SpacePager {
             commitNow(pendingSpaceID)
         }
 
-        guard abs(offset) > 0.5 else {
-            clearBlur()
-            return
-        }
+        guard abs(offset) > 0.5 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         stripLayer.add(
@@ -380,15 +359,9 @@ final class SpacePager {
             if abs(start - end) > 0.001 {
                 host.layer?.add(landingAnimation("opacity", from: start, to: end), forKey: Self.motionKey)
             }
-            if hasBlurFilters {
-                let blurStart = Self.blurRadius(page: pageIndex, position: position)
-                let blurEnd = Self.blurRadius(page: pageIndex, position: target)
-                host.layer?.add(landingAnimation(Self.blurKeyPath, from: blurStart, to: blurEnd), forKey: Self.blurMotionKey)
-            }
         }
         CATransaction.commit()
         CATransaction.flush()
-        scheduleBlurClear(after: Self.landingDuration)
     }
 
     private func landingAnimation(_ keyPath: String, from: CGFloat, to: CGFloat) -> CABasicAnimation {
@@ -415,64 +388,6 @@ final class SpacePager {
     }
 
     private static let motionKey = "spacePagerMotion"
-    private static let blurMotionKey = "spacePagerBlurMotion"
-    private static let blurFilterName = "spacePagerBlur"
-    private static let blurKeyPath = "filters.spacePagerBlur.inputRadius"
-
-    // MARK: Blur
-
-    /// With blur at 0, nothing here adds a filter or changes how a layer
-    /// renders. Above 0, each page needs Core Image rendering while it moves;
-    /// filters come off once the page has stopped.
-    private func prepareBlur() {
-        blurClear?.cancel()
-        blurClear = nil
-        let wanted = SlideTuning.blur > 0
-        if !wanted {
-            clearBlur()
-        }
-        for host in hosts.values where host.layerUsesCoreImageFilters != wanted {
-            host.layerUsesCoreImageFilters = wanted
-        }
-    }
-
-    private func setBlur(on host: NSHostingView<SpacePage>, radius: CGFloat) {
-        guard let layer = host.layer else { return }
-        if layer.filters?.isEmpty == false {
-            layer.setValue(radius, forKeyPath: Self.blurKeyPath)
-        } else if let filter = CIFilter(name: "CIGaussianBlur") {
-            filter.name = Self.blurFilterName
-            filter.setValue(radius, forKey: kCIInputRadiusKey)
-            layer.filters = [filter]
-            hasBlurFilters = true
-        }
-    }
-
-    private func scheduleBlurClear(after delay: TimeInterval) {
-        guard hasBlurFilters else { return }
-        blurClear?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.clearBlur()
-        }
-        blurClear = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-    }
-
-    private func clearBlur() {
-        guard hasBlurFilters else { return }
-        hasBlurFilters = false
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for host in hosts.values {
-            host.layer?.removeAnimation(forKey: Self.blurMotionKey)
-            host.layer?.filters = nil
-        }
-        CATransaction.commit()
-    }
-
-    private static func blurRadius(page: Int, position: CGFloat) -> CGFloat {
-        SlideTuning.blur * min(abs(CGFloat(page) - position), 1)
-    }
 
     /// Halts any spring where it is on screen and leaves the model there.
     /// Returns that position, in pages.
@@ -491,7 +406,6 @@ final class SpacePager {
         view?.strip.layer?.removeAnimation(forKey: Self.motionKey)
         for host in hosts.values {
             host.layer?.removeAnimation(forKey: Self.motionKey)
-            host.layer?.removeAnimation(forKey: Self.blurMotionKey)
         }
     }
 
@@ -517,9 +431,6 @@ final class SpacePager {
             if host.alphaValue != opacity {
                 host.alphaValue = opacity
             }
-            if SlideTuning.blur > 0, isTracking || hasBlurFilters {
-                setBlur(on: host, radius: Self.blurRadius(page: pageIndex, position: position))
-            }
         }
         CATransaction.commit()
     }
@@ -533,37 +444,40 @@ final class SpacePager {
     // MARK: Keeping up with the store
 
     fileprivate func sync(
-        spaces newSpaces: [SidebarSpace],
+        pages: [SpacePageInputs],
         activeSpaceID: SidebarSpace.ID,
         pageWidth newWidth: CGFloat,
         animated: Bool,
-        makePage: (SidebarSpace) -> SpacePage
+        makePage: (SpacePageInputs) -> SpacePage
     ) {
         guard let view else { return }
-        let previous = Dictionary(uniqueKeysWithValues: spaces.map { ($0.id, $0) })
+        let newSpaces = pages.map(\.space)
+        let previous = inputs
         let liveIDs = Set(newSpaces.map(\.id))
         for (id, host) in hosts where !liveIDs.contains(id) {
             host.removeFromSuperview()
             hosts[id] = nil
         }
-        for space in newSpaces {
-            if let host = hosts[space.id] {
-                if previous[space.id] != space {
-                    host.rootView = makePage(space)
+        for page in pages {
+            let spaceID = page.space.id
+            if let host = hosts[spaceID] {
+                if previous[spaceID] != page {
+                    host.rootView = makePage(page)
                 }
             } else {
-                let host = NSHostingView(rootView: makePage(space))
+                let host = NSHostingView(rootView: makePage(page))
                 // The pager sets its frames, and the sidebar column already
                 // sits below the titlebar.
                 host.sizingOptions = []
                 host.safeAreaRegions = []
                 host.wantsLayer = true
-                hosts[space.id] = host
+                hosts[spaceID] = host
                 view.strip.addSubview(host)
             }
         }
         let structureChanged = spaces.map(\.id) != newSpaces.map(\.id) || pageWidth != newWidth
         spaces = newSpaces
+        inputs = Dictionary(uniqueKeysWithValues: pages.map { ($0.space.id, $0) })
         pageWidth = newWidth
 
         let pending = pendingSpaceID.flatMap { liveIDs.contains($0) ? $0 : nil }
@@ -594,7 +508,6 @@ final class SpacePager {
                 trackedPosition = trackingStart
             } else {
                 view.ignoresClicks = false
-                clearBlur()
             }
         }
     }
@@ -709,12 +622,12 @@ private final class SpacePagerView: NSView {
 private struct SpacePagerRepresentable: NSViewRepresentable {
     let pager: SpacePager
     let store: TerminalSessionStore
-    let spaces: [SidebarSpace]
+    let pages: [SpacePageInputs]
     let activeSpaceID: SidebarSpace.ID
     let pageWidth: CGFloat
     let fadesAtFoot: Bool
     /// Captured by each page when it's built. Pages only rebuild when their
-    /// space changes, so a fresh closure here costs nothing; the old one
+    /// inputs change, so a fresh closure here costs nothing; the old one
     /// writes through the same binding.
     let onEditSpace: (SidebarSpace) -> Void
 
@@ -732,12 +645,12 @@ private struct SpacePagerRepresentable: NSViewRepresentable {
     func updateNSView(_ view: SpacePagerView, context: Context) {
         view.fadesAtFoot = fadesAtFoot
         pager.sync(
-            spaces: spaces,
+            pages: pages,
             activeSpaceID: activeSpaceID,
             pageWidth: pageWidth,
             animated: context.transaction.animation != nil
-        ) { space in
-            SpacePage(store: store, space: space, onEditSpace: onEditSpace)
+        ) { inputs in
+            SpacePage(store: store, inputs: inputs, onEditSpace: onEditSpace)
         }
         view.needsLayout = true
     }
@@ -934,8 +847,67 @@ private enum SidebarDisplayEntry: Identifiable {
     }
 }
 
+/// Everything a space's page draws from the store, narrowed to that space.
+/// The page doesn't observe the store: it is rebuilt when this changes and
+/// not otherwise, so whatever its body reads from the store, menus and drag
+/// previews included, must be covered here. Gestures and menu actions read
+/// the store itself when they run.
+struct SpacePageInputs: Equatable {
+    struct OtherSpace: Identifiable, Equatable {
+        let id: SidebarSpace.ID
+        let name: String
+    }
+
+    let space: SidebarSpace
+    /// Where the menus can move things.
+    let otherSpaces: [OtherSpace]
+    let viewMode: SidebarViewMode
+    /// Nil while the selected tab is in another space.
+    let selection: TerminalSession.ID?
+    /// The whole set, other spaces' tabs included, as the menus act on all
+    /// of it; empty when none of it is in this space.
+    let multiSelection: Set<TerminalSession.ID>
+    /// Which of a multi-select the menu can put to sleep.
+    let awakeMultiSelection: Set<TerminalSession.ID>
+    let collapsedFolderIDs: Set<TerminalFolder.ID>
+    let workingSessionIDs: Set<TerminalSession.ID>
+    let splitContainers: [SplitContainer]
+    /// Tabs with a live surface, which never show a dormant agent's moon.
+    let surfaceSessionIDs: Set<TerminalSession.ID>
+    /// The store's requests, when they are for this space.
+    let renameRequest: TerminalSessionStore.RenameRequest?
+    let topRequest: TerminalSessionStore.SidebarTopRequest?
+
+    init(space: SidebarSpace, store: TerminalSessionStore) {
+        let sessionIDs = Set(space.sessions.map(\.id))
+        self.space = space
+        otherSpaces = store.spaces.filter { $0.id != space.id }.map { OtherSpace(id: $0.id, name: $0.name) }
+        viewMode = store.sidebarViewMode
+        selection = store.selection.flatMap { sessionIDs.contains($0) ? $0 : nil }
+        let multiSelection = store.multiSelection.isDisjoint(with: sessionIDs) ? [] : store.multiSelection
+        self.multiSelection = multiSelection
+        awakeMultiSelection = multiSelection.count > 1
+            ? Set(store.sessions.filter { !$0.isSleeping && multiSelection.contains($0.id) }.map(\.id))
+            : []
+        collapsedFolderIDs = store.collapsedFolderIDs.isEmpty
+            ? []
+            : store.collapsedFolderIDs.intersection(space.allFolders.map(\.id))
+        workingSessionIDs = store.workingSessionIDs.intersection(sessionIDs)
+        splitContainers = store.splitContainers.filter { container in
+            sessionIDs.contains { container.tree.contains($0) }
+        }
+        surfaceSessionIDs = sessionIDs.filter { GhosttySurfaceManager.shared.existingView(for: $0) != nil }
+        renameRequest = switch store.renameRequest {
+        case .session(let id): sessionIDs.contains(id) ? store.renameRequest : nil
+        case .folder(let id): space.pinnedItems.firstFolder(id) != nil ? store.renameRequest : nil
+        case nil: nil
+        }
+        topRequest = store.sidebarTopRequest.flatMap { $0.spaceID == space.id ? $0 : nil }
+    }
+}
+
 private struct SpacePage: View {
-    @ObservedObject var store: TerminalSessionStore
+    let store: TerminalSessionStore
     @ObservedObject private var namer = TabAutoNamer.shared
     /// Observed so dormant moons track the store live: consumption, tab
     /// close, the Settings toggle, and launch-time restorability resolution
@@ -943,8 +915,10 @@ private struct SpacePage: View {
     @ObservedObject private var agentSessions = AgentSessionStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let space: SidebarSpace
+    let inputs: SpacePageInputs
     let onEditSpace: (SidebarSpace) -> Void
+
+    private var space: SidebarSpace { inputs.space }
 
     @State private var hoveredSessionID: TerminalSession.ID?
     /// The row whose hover button (× or −) claimed the click currently
@@ -989,7 +963,7 @@ private struct SpacePage: View {
     var body: some View {
         ScrollView {
             Group {
-                if store.sidebarViewMode == .active {
+                if inputs.viewMode == .active {
                     activeList
                 } else {
                     folderTree
@@ -1024,7 +998,7 @@ private struct SpacePage: View {
             Button("Delete Space", systemImage: "trash") {
                 CloseConfirmation.deleteSpace(store, space.id)
             }
-            .disabled(store.spaces.count == 1)
+            .disabled(inputs.otherSpaces.isEmpty)
         }
         .background(
             RenameClickAway(
@@ -1035,7 +1009,7 @@ private struct SpacePage: View {
         )
         // The views swap instantly. Row hover and any drag state belong to the
         // rows that were just removed, and drop feedback only exists in Folders.
-        .onChange(of: store.sidebarViewMode) { _, _ in
+        .onChange(of: inputs.viewMode) { _, _ in
             hoveredSessionID = nil
             hoveredFolderID = nil
             frozenActiveOrder = nil
@@ -1049,17 +1023,16 @@ private struct SpacePage: View {
                 commitFolderRename(folder)
             }
         }
-        .onChange(of: store.sidebarTopRequest) { _, request in
-            guard request?.spaceID == space.id else { return }
+        .onChange(of: inputs.topRequest) { _, request in
+            guard request != nil else { return }
             // Once the list it's about has been laid out.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 scrollDriver.scrollToTop()
             }
         }
-        // Keyed to this page holding what's to be renamed, not to the
-        // request alone: a folder made a moment ago reaches this page a pass
-        // after the request does, and the sidebar may only now be appearing.
-        .onChange(of: ownRenameRequest, initial: true) { _, request in
+        // Only set on the page holding what's to be renamed. Initial too, as
+        // the sidebar may only now be appearing.
+        .onChange(of: inputs.renameRequest, initial: true) { _, request in
             switch request {
             case .session(let id):
                 guard let session = space.sessions.first(where: { $0.id == id }) else { return }
@@ -1085,18 +1058,6 @@ private struct SpacePage: View {
         .spaceTone(from: store.toneDriver)
     }
 
-    /// The store's rename request, when its tab or folder is in this space.
-    private var ownRenameRequest: TerminalSessionStore.RenameRequest? {
-        switch store.renameRequest {
-        case .session(let id):
-            space.sessions.contains { $0.id == id } ? store.renameRequest : nil
-        case .folder(let id):
-            space.pinnedItems.firstFolder(id) != nil ? store.renameRequest : nil
-        case nil:
-            nil
-        }
-    }
-
     private var folderTree: some View {
         VStack(alignment: .leading, spacing: 0) {
             pinnedZone
@@ -1106,7 +1067,7 @@ private struct SpacePage: View {
         .padding(.horizontal, 10)
         .padding(.bottom, 10)
         .animation(.snappy(duration: 0.22), value: rowLayout)
-        .animation(.snappy(duration: 0.22), value: store.collapsedFolderIDs)
+        .animation(.snappy(duration: 0.22), value: inputs.collapsedFolderIDs)
         // Behind the rows, so it only catches clicks on empty sidebar
         // space — row clicks never race it into cancelling a rename.
         .background(
@@ -1306,7 +1267,7 @@ private struct SpacePage: View {
             // Loose tabs and folders render in one interleaved order — the
             // same order the drop projection flattens — with split-container
             // members folded into their group chrome.
-            ForEach(pinnedEntries) { entry in
+            ForEach(displayEntries(for: space.pinnedItems)) { entry in
                 displayEntry(entry, depth: 0)
             }
         }
@@ -1315,16 +1276,11 @@ private struct SpacePage: View {
 
     // MARK: - Split-container grouping
 
-    /// The pinned zone's display entries: folders pass through; loose tabs
-    /// fold into split groups where they are container members. The group
-    /// renders at the first member's position and absorbs the others —
-    /// tolerant of members that ended up non-adjacent.
-    private var pinnedEntries: [SidebarDisplayEntry] {
-        displayEntries(for: space.pinnedItems)
-    }
-
     /// Display entries for one ordered item list — the pinned zone's top
-    /// level or a folder's children. Same grouping rules at every depth:
+    /// level or a folder's children: folders pass through; loose tabs fold
+    /// into split groups where they are container members. The group renders
+    /// at the first member's position and absorbs the others — tolerant of
+    /// members that ended up non-adjacent. Same grouping at every depth:
     /// split members hoist against the list's own direct tabs, exactly as
     /// the drop projection's flatten does.
     private func displayEntries(for items: [SidebarPinnedItem]) -> [SidebarDisplayEntry] {
@@ -1352,23 +1308,6 @@ private struct SpacePage: View {
         return entries
     }
 
-    /// Same grouping for a flat tab list (folder children, ephemeral zone).
-    private func groupedTabEntries(_ tabs: [TerminalSession]) -> [SidebarDisplayEntry] {
-        var entries: [SidebarDisplayEntry] = []
-        var consumed: Set<TerminalSession.ID> = []
-        for session in tabs {
-            guard !consumed.contains(session.id) else { continue }
-            if let container = store.splitContainer(containing: session.id) {
-                let members = tabs.filter { container.tree.contains($0.id) }
-                members.forEach { consumed.insert($0.id) }
-                entries.append(.splitGroup(container.id, members))
-            } else {
-                entries.append(.tab(session))
-            }
-        }
-        return entries
-    }
-
     /// Folders nest, so this recurses: a folder's children route back
     /// through displayEntry at the next depth. The folder branch is
     /// type-erased — the folder → children → folder cycle would otherwise
@@ -1378,22 +1317,10 @@ private struct SpacePage: View {
         switch entry {
         case .folder(let folder):
             AnyView(folderSection(folder, depth: depth))
-        default:
-            tabEntry(entry)
-        }
-    }
-
-    @ViewBuilder
-    private func tabEntry(_ entry: SidebarDisplayEntry) -> some View {
-        switch entry {
         case .tab(let session):
             sessionRow(session)
         case .splitGroup(let containerID, let members):
             splitGroup(containerID, members)
-        case .folder:
-            // displayEntry routes folders to folderSection before this;
-            // groupedTabEntries never emits them.
-            EmptyView()
         }
     }
 
@@ -1469,7 +1396,7 @@ private struct SpacePage: View {
     }
 
     private func folderSection(_ folder: TerminalFolder, depth: Int) -> some View {
-        let isExpanded = !store.collapsedFolderIDs.contains(folder.id)
+        let isExpanded = !inputs.collapsedFolderIDs.contains(folder.id)
         let isHovered = hoveredFolderID == folder.id
         let isRenaming = renamingFolderID == folder.id
         // Dragged rows hovering the row's middle land inside the folder.
@@ -1480,7 +1407,7 @@ private struct SpacePage: View {
         // Selecting a tab elsewhere retracts it.
         let peekingSession = isExpanded
             ? nil
-            : folder.allSessions.first { $0.id == store.selection }
+            : folder.allSessions.first { $0.id == inputs.selection }
         let showsTray = isExpanded && depth == 0 && !folder.items.isEmpty
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -1605,9 +1532,9 @@ private struct SpacePage: View {
                 Button("Rename Folder", systemImage: "pencil") {
                     beginFolderRename(folder)
                 }
-                if store.spaces.count > 1 {
+                if !inputs.otherSpaces.isEmpty {
                     Menu("Move to Space") {
-                        ForEach(store.spaces.filter { $0.id != space.id }) { other in
+                        ForEach(inputs.otherSpaces) { other in
                             Button(other.name) {
                                 store.moveFolder(folder.id, toSpace: other.id)
                             }
@@ -1716,8 +1643,8 @@ private struct SpacePage: View {
     /// drags. Without it the row is the tree's, untouched.
     @ViewBuilder
     private func sessionRow(_ session: TerminalSession, inActiveList: Bool = false) -> some View {
-        let isSelected = store.selection == session.id
-        let isMultiSelected = store.multiSelection.contains(session.id)
+        let isSelected = inputs.selection == session.id
+        let isMultiSelected = inputs.multiSelection.contains(session.id)
         let isRenaming = renamingSessionID == session.id
 
         HStack(spacing: 8) {
@@ -1808,7 +1735,7 @@ private struct SpacePage: View {
                     // The dot keeps its 9pt optical spot instead of following
                     // the icons out to the 3pt inset.
                     .padding(.trailing, 6)
-            } else if !session.isSleeping, store.workingSessionIDs.contains(session.id) {
+            } else if !session.isSleeping, inputs.workingSessionIDs.contains(session.id) {
                 // The tab's agent is mid-turn. A closed folder gathers
                 // these onto its own row instead.
                 ActivityDots()
@@ -2007,9 +1934,9 @@ private struct SpacePage: View {
             }
         }
 
-        if store.spaces.count > 1 {
+        if !inputs.otherSpaces.isEmpty {
             Menu("Move to Space") {
-                ForEach(store.spaces.filter { $0.id != space.id }) { other in
+                ForEach(inputs.otherSpaces) { other in
                     Button(other.name) {
                         store.moveToEnd(targets, ofSpace: other.id)
                     }
@@ -2126,7 +2053,7 @@ private struct SpacePage: View {
 
     /// The sidebar's visual order, flattened; shared by drop projection and
     /// selection ranges. Passes the split containers so the flatten hoists
-    /// group members exactly as `pinnedEntries`/`groupedTabEntries` render
+    /// group members exactly as `displayEntries(for:)` renders
     /// them — the two orders must never diverge.
     private var flatRows: [SidebarFlatRow] {
         flattenSidebar(
@@ -2467,31 +2394,98 @@ private struct SleepingRowHelp: ViewModifier {
 /// Reduce Motion they hold still.
 private struct ActivityDots: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulsing = false
-
-    private static let beat: Double = 0.45
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(0..<3, id: \.self) { index in
-                Circle()
-                    .fill(Tone.glyph(0.75))
-                    .frame(width: 4, height: 4)
-                    .opacity(reduceMotion ? 0.7 : (pulsing ? 1 : 0.35))
-                    .animation(
-                        reduceMotion
-                            ? nil
-                            : .easeInOut(duration: Self.beat)
-                                .repeatForever(autoreverses: true)
-                                .delay(Double(index) * Self.beat / 3),
-                        value: pulsing
-                    )
-            }
+        ActivityDotLayers(holdsStill: reduceMotion)
+            .frame(width: ActivityDotsView.size.width, height: ActivityDotsView.size.height)
+            .allowsHitTesting(false)
+            .accessibilityElement()
+            .accessibilityLabel("Working")
+            .help("An agent is working")
+    }
+}
+
+/// The dots are layers because a repeating SwiftUI animation runs on the
+/// main thread every frame, even for rows nobody can see. Core Animation
+/// plays this one in the render server.
+private struct ActivityDotLayers: NSViewRepresentable {
+    let holdsStill: Bool
+
+    func makeNSView(context: Context) -> ActivityDotsView {
+        ActivityDotsView()
+    }
+
+    /// Also runs when the appearance or the space's tone changes, on every
+    /// frame of a crossfade.
+    func updateNSView(_ view: ActivityDotsView, context: Context) {
+        let environment = context.environment
+        view.show(colour: Tone.glyph(0.75).resolve(in: environment).resolve(in: environment).cgColor)
+        view.holdsStill = holdsStill
+    }
+}
+
+private final class ActivityDotsView: NSView {
+    static let size = CGSize(width: 16, height: 4)
+    private static let beat: Double = 0.45
+    private static let pulseKey = "activityPulse"
+
+    private let dots = (0..<3).map { _ in CALayer() }
+
+    var holdsStill = false {
+        didSet { if holdsStill != oldValue { startPulse() } }
+    }
+
+    init() {
+        super.init(frame: CGRect(origin: .zero, size: Self.size))
+        wantsLayer = true
+        for (index, dot) in dots.enumerated() {
+            dot.frame = CGRect(x: CGFloat(index) * 6, y: 0, width: 4, height: 4)
+            dot.cornerRadius = 2
+            layer?.addSublayer(dot)
         }
-        .onAppear { pulsing = true }
-        .accessibilityElement()
-        .accessibilityLabel("Working")
-        .help("An agent is working")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    /// Clicks, hover and drags belong to the row.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// A layer can lose its animations while it's out of a window.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        startPulse()
+    }
+
+    func show(colour: CGColor) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for dot in dots { dot.backgroundColor = colour }
+        CATransaction.commit()
+    }
+
+    private func startPulse() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (index, dot) in dots.enumerated() {
+            dot.removeAnimation(forKey: Self.pulseKey)
+            dot.opacity = holdsStill ? 0.7 : 0.35
+            guard !holdsStill, window != nil else { continue }
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 0.35
+            pulse.toValue = 1
+            pulse.duration = Self.beat
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            pulse.beginTime = dot.convertTime(CACurrentMediaTime(), from: nil) + Double(index) * Self.beat / 3
+            // Hiding or deactivating the app must not end it.
+            pulse.isRemovedOnCompletion = false
+            dot.add(pulse, forKey: Self.pulseKey)
+        }
+        CATransaction.commit()
     }
 }
 
@@ -3232,7 +3226,6 @@ struct SpaceEditorSheet: View {
             hue: Double(colour.hue.rawValue),
             strength: Double(colour.strength),
             swatch: { h, s in SpaceTone.pickerField(hue: h, strength: s, dark: dark).color },
-            accent: { h in SpaceTone.pickerAccent(hue: h, dark: dark).color },
             hueNames: SpaceHue.allCases.map(\.name),
             onChange: { h, s in
                 live.hue = h
@@ -3554,12 +3547,10 @@ extension View {
     }
 }
 
-/// Solid white primary action, web-modal style: full-width rounded
-/// rectangle, dark label, no gradient or border. Brightens on hover.
+/// Solid tinted primary action, web-modal style: full-width rounded
+/// rectangle, white label, no gradient or border.
 struct ModalPrimaryButtonStyle: ButtonStyle {
-    /// Optional tint override (e.g. `.accentColor` for the system blue);
-    /// nil keeps the ink fill with its appearance-aware ramp.
-    var accent: Color? = nil
+    var accent: Color
 
     func makeBody(configuration: Configuration) -> some View {
         Styled(configuration: configuration, accent: accent)
@@ -3567,34 +3558,22 @@ struct ModalPrimaryButtonStyle: ButtonStyle {
 
     private struct Styled: View {
         let configuration: Configuration
-        let accent: Color?
-        @Environment(\.colorScheme) private var scheme
+        let accent: Color
         @State private var hovering = false
 
-        // Light mode drives the fill near-solid so the primary button reads
-        // as dark as the app's primary text (`Theme.ink` is near-black there);
-        // the airy 0.9 ramp that looks right as a white button on dark is far
-        // too pale as a dark button on the light panel. Dark mode keeps its
-        // original white ramp untouched.
         private var fillOpacity: Double {
-            if accent != nil {
-                return configuration.isPressed ? 0.8 : (hovering ? 0.9 : 1)
-            }
-            if scheme == .light {
-                return configuration.isPressed ? 0.86 : (hovering ? 0.92 : 1)
-            }
-            return configuration.isPressed ? 0.78 : (hovering ? 1 : 0.9)
+            configuration.isPressed ? 0.8 : (hovering ? 0.9 : 1)
         }
 
         var body: some View {
             configuration.label
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(accent == nil ? Theme.inverseInk.opacity(0.88) : Color.white.opacity(0.95))
+                .foregroundStyle(Color.white.opacity(0.95))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 9)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill((accent ?? Theme.ink).opacity(fillOpacity))
+                        .fill(accent.opacity(fillOpacity))
                 )
                 .onHover { hovering = $0 }
                 .arrowCursorOnHover()

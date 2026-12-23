@@ -118,7 +118,7 @@ final class TerminalSessionStore: ObservableObject {
     /// The one source of truth for the sidebar's width — every layout that
     /// once hardcoded 248 now follows this. The trailing-edge drag handle
     /// writes it live; the setter hard-clamps so no caller can push it out
-    /// of range, and it survives launches.
+    /// of range, and it survives launches (see `saveSidebarWidth`).
     static let defaultSidebarWidth: CGFloat = 248
     static let minSidebarWidth: CGFloat = 200
     static let maxSidebarWidth: CGFloat = 360
@@ -128,14 +128,18 @@ final class TerminalSessionStore: ObservableObject {
         let value = stored.map { CGFloat($0) } ?? TerminalSessionStore.defaultSidebarWidth
         return min(TerminalSessionStore.maxSidebarWidth,
                    max(TerminalSessionStore.minSidebarWidth, value))
-    }() {
-        didSet { UserDefaults.standard.set(Double(sidebarWidth), forKey: "sidebarWidth") }
-    }
+    }()
 
     /// The one entry point for resizing (the trailing-edge drag handle),
     /// clamped so the width can never leave [min, max] no matter the caller.
+    /// A drag calls this on every step, so whoever resizes also calls
+    /// `saveSidebarWidth` once, when it is done.
     func setSidebarWidth(_ width: CGFloat) {
         sidebarWidth = min(Self.maxSidebarWidth, max(Self.minSidebarWidth, width))
+    }
+
+    func saveSidebarWidth() {
+        UserDefaults.standard.set(Double(sidebarWidth), forKey: "sidebarWidth")
     }
 
     private let persistToDisk: Bool
@@ -1295,6 +1299,8 @@ final class TerminalSessionStore: ObservableObject {
             sessions.first { $0.id == id }?.isSleeping == false
         }
         guard !targets.isEmpty else { return }
+        // The sleeping row keeps the last title its shell sent.
+        targets.forEach { landHeldTitle($0) }
 
         // Resolved before the targets are marked sleeping — the fallback
         // must only consider siblings that stay awake.
@@ -1862,10 +1868,21 @@ final class TerminalSessionStore: ObservableObject {
         save()
     }
 
+    /// The shortest time between two shell titles landing on one tab. Every
+    /// landing re-renders the sidebar, and a spinner in a title sends many
+    /// a second.
+    private static let shellTitleInterval: TimeInterval = 0.5
+
+    /// Tabs whose last shell title landed less than an interval ago.
+    private var recentlyTitled: Set<TerminalSession.ID> = []
+    /// The newest shell title each of those has been sent since.
+    private var heldTitles: [TerminalSession.ID: String] = [:]
+
     /// Live title from shell integration. The display title only lands while
     /// the tab still has its default naming — an auto or user name always
     /// wins — but process detection reads every event regardless, so the
-    /// sidebar badge stays live on named tabs too.
+    /// sidebar badge stays live on named tabs too. The first title lands at
+    /// once; those right behind it wait, and only the newest of them lands.
     func applyShellTitle(_ sessionID: TerminalSession.ID, title: String) {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -1879,14 +1896,47 @@ final class TerminalSessionStore: ObservableObject {
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
         // Process detection reads the raw title; only the display collapses.
         let detected = TabProcess.detect(after: session.runningProcess, title: trimmed)
-        let displayLands = session.titleOrigin == .shell && session.title != display
+        // Held even when it matches the title on show: it replaces whatever
+        // was held before it.
+        let isHeld = recentlyTitled.contains(sessionID)
+        if isHeld { heldTitles[sessionID] = display }
+        let displayLands = !isHeld && session.titleOrigin == .shell && session.title != display
         guard detected != session.runningProcess || displayLands else { return }
         update(sessionID) { item in
             item.runningProcess = detected
-            guard item.titleOrigin == .shell, item.title != display else { return }
-            item.title = display
+            if displayLands { item.title = display }
         }
-        save()
+        if displayLands {
+            holdNextTitles(for: sessionID)
+            saveSoon()
+        }
+    }
+
+    private func holdNextTitles(for sessionID: TerminalSession.ID) {
+        recentlyTitled.insert(sessionID)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.shellTitleInterval) { [weak self] in
+            guard let self else { return }
+            self.recentlyTitled.remove(sessionID)
+            if self.landHeldTitle(sessionID) { self.holdNextTitles(for: sessionID) }
+        }
+    }
+
+    /// False when nothing changed: no title was held, the tab closed, or it
+    /// got a name of its own in the meantime.
+    @discardableResult
+    private func landHeldTitle(_ sessionID: TerminalSession.ID) -> Bool {
+        guard let title = heldTitles.removeValue(forKey: sessionID),
+              let session = sessions.first(where: { $0.id == sessionID }),
+              session.titleOrigin == .shell, session.title != title else { return false }
+        update(sessionID) { $0.title = title }
+        saveSoon()
+        return true
+    }
+
+    /// At quit: lands every held title and writes what `saveSoon` put off.
+    func settleTitles() {
+        for sessionID in heldTitles.keys { landHeldTitle(sessionID) }
+        if pendingSave != nil { save() }
     }
 
     /// Delay before asking the pty what's actually running: long enough for
@@ -2013,14 +2063,11 @@ final class TerminalSessionStore: ObservableObject {
     /// captured continuously rather than only on tab removal, which would
     /// lose the value if the app quits uncleanly.
     private func rememberWorkingDirectory(_ path: String, forFolderContaining sessionID: TerminalSession.ID) {
-        for spaceIndex in spaces.indices {
-            var found = false
-            spaces[spaceIndex].modifyFolders { folder in
-                guard !found, folder.sessions.contains(where: { $0.id == sessionID }) else { return }
-                folder.lastWorkingDirectory = path
-                found = true
-            }
-            if found { return }
+        // Found read-only first, like `update`: a loose tab publishes nothing.
+        guard let index = spaces.firstIndex(where: { $0.folder(containing: sessionID) != nil }) else { return }
+        spaces[index].modifyFolders { folder in
+            guard folder.sessions.contains(where: { $0.id == sessionID }) else { return }
+            folder.lastWorkingDirectory = path
         }
     }
 
@@ -2064,14 +2111,6 @@ final class TerminalSessionStore: ObservableObject {
         guard !workingSessionIDs.isEmpty else { return false }
         return folder.allSessions.contains {
             $0.id != shown && !$0.isSleeping && workingSessionIDs.contains($0.id)
-        }
-    }
-
-    func markSelectedNeedsAttention() {
-        guard let selection else { return }
-        update(selection) { item in
-            item.status = .attention
-            item.lastActivity = .now
         }
     }
 
@@ -2267,11 +2306,10 @@ final class TerminalSessionStore: ObservableObject {
     }
 
     private func update(_ id: TerminalSession.ID, mutate: (inout TerminalSession) -> Void) {
-        for spaceIndex in spaces.indices {
-            if Self.updateSession(id, in: &spaces[spaceIndex].pinnedItems, mutate: mutate) {
-                return
-            }
-        }
+        // Found read-only first: passing a space inout publishes the store,
+        // whether or not the tab is in it.
+        guard let index = spaces.firstIndex(where: { $0.sessions.contains { $0.id == id } }) else { return }
+        _ = Self.updateSession(id, in: &spaces[index].pinnedItems, mutate: mutate)
     }
 
     /// Mutates one session in place wherever it nests in the item tree;
@@ -2411,9 +2449,26 @@ final class TerminalSessionStore: ObservableObject {
         spaces.contains { !$0.archivedFolders.isEmpty } ? stateSchemaVersion : 1
     }
 
+    /// The write `saveSoon` put off, if any.
+    private var pendingSave: DispatchWorkItem?
+
+    /// For shell titles only, which keep coming: at most one write a second.
+    /// Any other save in the meantime carries them along.
+    private func saveSoon() {
+        guard pendingSave == nil else { return }
+        let work = DispatchWorkItem { [weak self] in self?.save() }
+        pendingSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+    }
+
     private func save() {
+        pendingSave?.cancel()
+        pendingSave = nil
         guard persistToDisk, !stateFileIsReadOnly else { return }
-        withSpace(activeSpaceID) { $0.lastSelection = selection }
+        // Only on change: writing it publishes the store.
+        if activeSpace.lastSelection != selection {
+            withSpace(activeSpaceID) { $0.lastSelection = selection }
+        }
         guard let data = try? JSONEncoder().encode(
             PersistedState(
                 version: Self.schemaVersion(for: spaces), spaces: spaces, splitContainers: splitContainers,

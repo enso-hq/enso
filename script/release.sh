@@ -120,6 +120,8 @@ python3 script/release_notes.py "$NOTES_MD" > /dev/null
 # ARCHS=arm64: the locally built GhosttyKit.xcframework has only an arm64
 # slice, and Release-family configs default to universal (ONLY_ACTIVE_ARCH
 # = NO), which fails at the x86_64 link.
+# CLANG_COVERAGE_MAPPING=NO: the scheme's test plan turns code-coverage
+# counters on for every build of the scheme, releases included.
 echo "==> Building $CONFIGURATION v$VERSION [$CHANNEL] (build $BUILD_NUM) with hardened runtime"
 xcodebuild -project macos/Enso.xcodeproj -scheme Enso -configuration "$CONFIGURATION" \
     -derivedDataPath "$BUILD_DIR" \
@@ -132,6 +134,7 @@ xcodebuild -project macos/Enso.xcodeproj -scheme Enso -configuration "$CONFIGURA
     MARKETING_VERSION="$VERSION" \
     CURRENT_PROJECT_VERSION="$BUILD_NUM" \
     ARCHS=arm64 \
+    CLANG_COVERAGE_MAPPING=NO \
     build | grep -E "error|warning: Signing|BUILD"
 
 # Bake this version's notes into the bundle: the command palette's
