@@ -1036,6 +1036,47 @@ struct TerminalSessionStoreTests {
         #expect(store.multiSelection == [third.id])
     }
 
+    /// Moving by keyboard is a pick too: a ⌘-click after it must gather from
+    /// the tab the user is on, not from the last one they clicked.
+    @Test func keyboardNavigationReplacesMultiSelection() throws {
+        let dir = try makeTempDirectory("keyboard-pick")
+        let tabs = ["a", "b", "c"].map { TerminalSession(title: $0, workingDirectory: dir) }
+        let store = makeStore(folder: TerminalFolder(title: "enso", sessions: tabs), select: tabs[0].id)
+        store.pickPane(tabs[0].id)
+
+        store.focusSession(atShortcutIndex: 2)
+        #expect(store.multiSelection == [tabs[1].id])
+        store.focusNextSession()
+        #expect(store.multiSelection == [tabs[2].id])
+        store.focusPreviousSession()
+        #expect(store.multiSelection == [tabs[1].id])
+        #expect(store.selection == tabs[1].id)
+    }
+
+    /// The switcher's committed tab replaces the set; previews and Esc leave
+    /// it as it was.
+    @Test func switcherReplacesMultiSelectionOnCommitOnly() throws {
+        let dir = try makeTempDirectory("switcher-pick")
+        let tabs = ["a", "b", "c"].map { TerminalSession(title: $0, workingDirectory: dir) }
+        let store = makeStore(folder: TerminalFolder(title: "enso", sessions: tabs), select: tabs[0].id)
+        let gathered: Set = [tabs[0].id, tabs[2].id]
+        store.multiSelection = gathered
+
+        let switcher = TabSwitcher()
+        switcher.attach(to: store)
+        switcher.begin(backwards: false)
+        #expect(store.multiSelection == gathered)
+        switcher.cancel()
+        #expect(store.selection == tabs[0].id)
+        #expect(store.multiSelection == gathered)
+
+        switcher.begin(backwards: false)
+        let landed = try #require(store.selection)
+        #expect(landed != tabs[0].id)
+        switcher.commit()
+        #expect(store.multiSelection == [landed])
+    }
+
     /// A tab whose surface already exists has nothing to warm — view(for:)
     /// hands back the live view unchanged. Counting that no-op against the
     /// per-launch budget spends the whole "recent 5" on tabs that were
@@ -1249,6 +1290,60 @@ struct PersistedStateSchemaTests {
     /// Unreadable bytes with no version to go on stay a clean-slate launch.
     @Test func unreadableFileDecodesToNothing() {
         #expect(TerminalSessionStore.decodeState(from: Data("{".utf8)) == nil)
+    }
+
+    private func makeStateFolder() throws -> (folder: URL, state: URL, records: URL) {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("EnsoStateTests-\(UUID().uuidString)", isDirectory: true)
+        let records = folder.appendingPathComponent("agent-sessions", isDirectory: true)
+        try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
+        try Data("record".utf8).write(to: records.appendingPathComponent("tab.jsonl"))
+        return (folder, folder.appendingPathComponent("state.json"), records)
+    }
+
+    @Test func missingFileIsAFirstLaunch() throws {
+        let (folder, state, records) = try makeStateFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let loaded = TerminalSessionStore.loadState(from: state, agentRecords: records)
+        #expect(loaded.state == nil)
+        #expect(loaded.unreadable == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["agent-sessions"])
+    }
+
+    /// One value this build does not know fails the whole file, and the next
+    /// save replaces it: the copy is what the user has left.
+    @Test func undecodableFileIsCopiedAsideWithTheAgentRecords() throws {
+        let (folder, state, records) = try makeStateFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let good = try JSONEncoder().encode(TerminalSessionStore.PersistedState(version: 1, spaces: [space("Main")]))
+        try good.write(to: state)
+        #expect(TerminalSessionStore.loadState(from: state, agentRecords: records).unreadable == nil)
+
+        let bad = good.dropLast(10)
+        try bad.write(to: state)
+        let loaded = TerminalSessionStore.loadState(from: state, agentRecords: records)
+        #expect(loaded.state == nil)
+        guard case .setAside(let copy) = loaded.unreadable else {
+            Issue.record("not set aside: \(String(describing: loaded.unreadable))")
+            return
+        }
+        #expect(try Data(contentsOf: copy.appendingPathComponent("state.json")) == bad)
+        #expect(FileManager.default.fileExists(atPath: copy.appendingPathComponent("agent-sessions/tab.jsonl").path))
+        #expect(try Data(contentsOf: state) == bad)
+    }
+
+    /// With no copy there is nothing to fall back on, so the file must stay.
+    @Test func undecodableFileThatCannotBeCopiedIsLeftInPlace() throws {
+        let (folder, state, records) = try makeStateFolder()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try Data("{".utf8).write(to: state)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        let loaded = TerminalSessionStore.loadState(from: state, agentRecords: records)
+        #expect(loaded.state == nil)
+        #expect(loaded.unreadable == .leftInPlace(state))
     }
 
     /// Folder collapse state rides the same file as an optional field, so

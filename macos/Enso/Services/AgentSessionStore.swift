@@ -337,12 +337,14 @@ final class AgentSessionStore: ObservableObject {
     /// their shells (and agents) are about to be deliberately terminated
     /// while the tabs keep their sidebar rows. Each in-memory record is
     /// refreshed from the tab's map file first — hook events since
-    /// bootstrap (a /clear's fresh session id, cwd moves) live only on
+    /// bootstrap (a /clear's fresh session id) live only on
     /// disk — and the agent to resume on wake is remembered: the live one
     /// the caller detected, or the dormant one whose pending launch
     /// restore never got to run. Plain shell tabs record nothing; their
     /// wake is just a fresh prompt. One marker write for the whole group.
-    func recordSleep(forTabs agentsByTab: [UUID: TabProcess?]) {
+    /// A tab in `live` has a terminal, so no agent there means none is
+    /// running: the dormant fallback is only for tabs not opened yet.
+    func recordSleep(forTabs agentsByTab: [UUID: TabProcess?], live: Set<UUID> = []) {
         guard !agentsByTab.isEmpty else { return }
         objectWillChange.send()
         var markersChanged = false
@@ -351,7 +353,11 @@ final class AgentSessionStore: ObservableObject {
             if let record = Self.compactRecord(tabID: tabID, mapFileAt: file) {
                 records[tabID] = record
             }
-            guard let sleeping = agent?.rawValue ?? dormantSleepAgent(forTab: tabID),
+            // Its launch restore had its chance when the terminal opened;
+            // the wake must not run it on what was just read.
+            if live.contains(tabID) { consumedTabIDs.insert(tabID) }
+            guard let sleeping = agent?.rawValue
+                ?? (live.contains(tabID) ? nil : dormantSleepAgent(forTab: tabID)),
                   adapters[sleeping] != nil else { continue }
             sleepingAgentsByTab[tabID] = sleeping
             markersChanged = true
@@ -525,7 +531,8 @@ final class AgentSessionStore: ObservableObject {
                 if let sessionID = payload["session_id"] as? String, !sessionID.isEmpty {
                     current.sessionID = sessionID
                 }
-                if let cwd = payload["cwd"] as? String, !cwd.isEmpty {
+                if let cwd = payload["cwd"] as? String, !cwd.isEmpty,
+                   current.cwd.isEmpty || reportsSessionFolder(payload, agent: current.agent) {
                     current.cwd = cwd
                 }
                 if let transcript = payload["transcript_path"] as? String, !transcript.isEmpty {
@@ -546,6 +553,17 @@ final class AgentSessionStore: ObservableObject {
             }
         }
         return record
+    }
+
+    /// Whether a hook payload's cwd is the folder the session belongs to.
+    /// Claude reports its shell's current folder, which every `cd` it runs
+    /// moves; resuming there would miss the project's settings and deny
+    /// rules. Only SessionStart names the session's own folder, except after
+    /// a compaction, which starts nothing and reports the moved one.
+    private static func reportsSessionFolder(_ payload: [String: Any], agent: String) -> Bool {
+        guard agent == "claude" else { return true }
+        return payload["hook_event_name"] as? String == "SessionStart"
+            && payload["source"] as? String != "compact"
     }
 
     /// Where the fold may safely begin: the last launch/user-session line.

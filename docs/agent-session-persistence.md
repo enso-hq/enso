@@ -117,14 +117,18 @@ Facts (verified on 2.1.208):
   startup|resume|clear|compact; SessionEnd fires even on SIGHUP with `reason:"other"`;
   clean exits give `prompt_input_exit`/`logout`. `/clear` mints a NEW session id —
   hooks are how we track it.
+- A hook's `cwd` is Claude's current shell folder, which moves with every `cd` it runs
+  (and SessionStart with source `compact` reports the moved one). Restore therefore takes
+  the folder only from the launch/user-session record and from the other SessionStarts;
+  resuming in a subfolder would skip the project's settings and deny rules.
 - `cleanupPeriodDays` (default 30) deletes old transcripts — restore must re-check
   transcript existence, never trust the map alone.
 
 Wrapper decision tree (after common prologue):
 - Scan argv left-to-right, stop at `--`. First positional that matches a subcommand →
-  plain passthrough. Subcommands (2.1.208): `agents auth auto-mode doctor gateway
+  plain passthrough. Subcommands (2.1.208, and from `attach` on 2.1.357): `agents auth auto-mode doctor gateway
   install mcp plugin plugins project setup-token ultrareview update upgrade daemon rc
-  remote-control config api-key`. Also `-h --help -v --version` anywhere before `--`.
+  remote-control config api-key attach logs stop kill rm respawn`. Also `-h --help -v --version` anywhere before `--`.
 - Value-consuming options must be skipped WITH their value so the value isn't mistaken
   for a subcommand (list: `--settings --model --add-dir --allowedTools --disallowedTools
   --append-system-prompt --output-format --input-format --mcp-config --permission-mode
@@ -134,15 +138,19 @@ Wrapper decision tree (after common prologue):
   fail open to passthrough).
 - User already chose a session — any of `--resume -r --continue -c --session-id
   --fork-session --from-pr` (and `=`-joined forms) → record
-  `{"event":"user-session","sessionId":<extracted if parseable>}` and passthrough
-  (injecting alongside these ERRORS, it's not just polite).
+  `{"event":"user-session","sessionId":<extracted if parseable>}` and never add
+  `--session-id` (alongside these it ERRORS, it's not just polite). The hooks are still
+  injected: `exec "$REAL" --settings "$HOOKS_JSON" "$@"`, or plain `"$@"` if the user
+  passed `--settings`. Enso's own restore is a `--resume`, so without them every restored
+  session would go untracked (no `/clear` id, no clean end, no attention events).
 - Otherwise inject: `SESSION_ID=$(uuidgen | tr '[:upper:]' '[:lower:]')`; record
   `{"event":"launch","sessionId":...}`; if user passed `--settings` →
   `exec "$REAL" --session-id "$SESSION_ID" "$@"`, else
   `exec "$REAL" --session-id "$SESSION_ID" --settings "$HOOKS_JSON" "$@"` where
   HOOKS_JSON wires SessionStart + SessionEnd to `"$ENSO_SHIM_DIR/enso-hook-relay claude"`.
 - Feature detection: `"$REAL" --help | grep -q -- --session-id`, cached in
-  `$ENSO_SESSIONS_DIR/.features-claude-<mtime+size of REAL>`; unsupported → passthrough.
+  `$ENSO_SESSIONS_DIR/.features-claude-<mtime+size of REAL>`; unsupported → passthrough
+  (also taken to mean no `--settings`).
 
 Restore policy: restorable iff latest session's last event is NOT a clean end
 (SessionEnd reason ∈ prompt_input_exit|logout|clear) AND transcript file exists and
@@ -298,7 +306,7 @@ codex hook payloads carry the same Claude-style `hook_event_name` discriminator
 poll that reads only appended bytes — and surfaces these events for tabs the user
 isn't looking at as the sidebar's attention dot plus a clickable system notification
 (`AgentNotificationCenter`); selecting the tab clears the dot. Restore compaction is
-untouched: unknown hook names only refresh session id/cwd/timestamps, so recording
+untouched: unknown hook names only refresh session id/timestamps (and codex's cwd), so recording
 and restore semantics are unchanged, and the extra few lines per turn keep map files
 well within the small-file envelope.
 

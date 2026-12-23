@@ -200,15 +200,22 @@ enum EnsoServer {
         state() { limit 5 "$HC" get "$NAME" --json 2>&1; }
         live() { state | grep -q '"state":"live"'; }
         # 0: running. 1: ended (the shell exited, or the tab was closed or
-        # slept). 2: the core no longer has it (the core's holder died).
-        # 3: no answer; a restarting core gives none for a few seconds.
+        # slept). 2: the core no longer has it (its holder died, or the core
+        # was stopped or lost). 3: no answer; a restarting core gives none
+        # for a few seconds.
         check() {
           n=0
           while [ $n -lt 8 ]; do
-            case "$(state)" in
+            answer=$(state)
+            case "$answer" in
               *'"state":"live"'*) return 0 ;;
-              *'"reason":"holder_lost"'*|*'"kind":"not_found"'*) return 2 ;;
-              *'"state":"finished"'*) return 1 ;;
+              *'"kind":"not_found"'*) return 2 ;;
+              *'"state":"finished"'*)
+                # Only these two are the user's: 1 deletes the tab.
+                case "$answer" in
+                  *'"reason":"exited"'*|*'"reason":"killed"'*) return 1 ;;
+                esac
+                return 2 ;;
             esac
             n=$((n + 1)); sleep 1
           done
@@ -266,6 +273,13 @@ enum EnsoServer {
           fi
           if ! result=$(limit 30 "$HC" run --json --bg --no-parent --name "$NAME" --cwd "$\(cwdKey)" -- /usr/bin/env "$@" 2>&1); then
             live && break
+            # A tab whose shell ended first gets here before a stopping core
+            # is gone: give it time instead of asking for Return.
+            case "$result" in
+              *"the core is stopping"*)
+                waits=$((${waits:-0} + 1))
+                [ $waits -le 20 ] && sleep 1 && continue ;;
+            esac
             retry "Enso Server could not open this tab: $result"
             continue
           fi

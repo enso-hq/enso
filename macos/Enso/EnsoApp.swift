@@ -164,11 +164,11 @@ struct EnsoApp: App {
         // Orphan GC is keyed off the tabs state.json listed, so it is only
         // safe when that file was ours to read: a downgrade launch loads
         // read-only and must not collect anything against a view it knows
-        // is partial.
+        // is partial. Nor may a launch whose file could not be read.
         AgentSessionStore.shared.bootstrap(
             // Archived tabs too: their conversations come back with them.
             knownTabIDs: Set(store.knownSessions.map(\.id)),
-            collectingOrphans: !store.isStateReadOnly
+            collectingOrphans: !store.isStateReadOnly && store.unreadableState == nil
         )
 
         // Agent attention (#30): tail the map files for the Notification and
@@ -223,6 +223,36 @@ struct EnsoApp: App {
         }
     }
 
+    private static var hasReportedUnreadableState = false
+
+    /// Says, once per launch, that the saved tabs could not be read and
+    /// where they are now.
+    private static func reportUnreadableState(_ unreadable: TerminalSessionStore.UnreadableState?) {
+        guard let unreadable, !hasReportedUnreadableState else { return }
+        hasReportedUnreadableState = true
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Enso couldn’t read your saved tabs"
+        let place: URL
+        switch unreadable {
+        case .setAside(let folder):
+            place = folder
+            alert.informativeText = "Enso opened with a new space instead. "
+                + "The file it couldn’t read and your agents’ session records were copied to:\n\n\(folder.path)"
+        case .leftInPlace(let file):
+            place = file
+            alert.informativeText = "Enso opened with a new space instead. "
+                + "It couldn’t make a copy of the file, so it left it alone and won’t save any changes this time. "
+                + "The file is here:\n\n\(file.path)"
+        }
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Show in Finder")
+        alert.centerOverAppWindow()
+        if alert.runModal() == .alertSecondButtonReturn {
+            NSWorkspace.shared.activateFileViewerSelecting([place])
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView(store: sessionStore)
@@ -245,6 +275,12 @@ struct EnsoApp: App {
                     #if ENSO_DEVTOOLS
                     BoxTabs.runLaunchArguments(store: sessionStore)
                     #endif
+                    // Once the window is up. Not through the main queue,
+                    // which would stand still for as long as the alert does.
+                    let unreadable = sessionStore.unreadableState
+                    RunLoop.main.perform {
+                        MainActor.assumeIsolated { Self.reportUnreadableState(unreadable) }
+                    }
                 }
         }
         .windowStyle(.hiddenTitleBar)

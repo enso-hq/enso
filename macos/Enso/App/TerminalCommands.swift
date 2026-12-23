@@ -1,7 +1,9 @@
+import Combine
 import SwiftUI
 
 struct TerminalCommands: Commands {
     @ObservedObject var store: TerminalSessionStore
+    @ObservedObject private var keyWindow = KeyWindow.shared
     @Environment(\.openWindow) private var openWindow
     #if ENSO_DEVTOOLS
     @ObservedObject private var perfBar = PerfBarController.shared
@@ -136,14 +138,19 @@ struct TerminalCommands: Commands {
         CommandMenu("Tab") {
             // ⌘W closes outright — the keyboard gesture
             // means "close" everywhere else on the Mac. Sleep stays on the
-            // row affordance, context menu, and palette.
+            // row affordance, context menu, and palette. With Settings (or
+            // any other window of its own) in front it closes that window.
             Button("Close Tab") {
+                if let window = keyWindow.secondaryWindow(for: NSApp.keyWindow) {
+                    window.performClose(nil)
+                    return
+                }
                 guard let selection = store.selection else { return }
                 guard CloseConfirmation.consentsToClose(store, sessionIDs: [selection]) else { return }
                 store.close(sessionID: selection)
             }
             .keyboardShortcut("w", modifiers: .command)
-            .disabled(store.selection == nil)
+            .disabled(store.selection == nil && !keyWindow.isSecondary)
 
             Button("Rename Tab") {
                 store.requestRenameOfSelection()
@@ -205,4 +212,61 @@ struct TerminalCommands: Commands {
         return GhosttySurfaceManager.shared.existingView(for: selection)
     }
 
+}
+
+/// Tells the terminal window from every other window (Settings, About), so
+/// ⌘W knows what it is aimed at.
+final class KeyWindow: ObservableObject {
+    static let shared = KeyWindow()
+
+    /// Whether a window other than the terminal one is key. Published so
+    /// Close Tab is enabled there even with no tab selected.
+    @Published private(set) var isSecondary = false
+
+    private let terminalWindows = NSHashTable<NSWindow>.weakObjects()
+    private var observers: [NSObjectProtocol] = []
+
+    init() {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            observers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.update() }
+            })
+        }
+    }
+
+    func addTerminalWindow(_ window: NSWindow) {
+        terminalWindows.add(window)
+        update()
+    }
+
+    /// The window ⌘W should close instead of a tab; nil when `key` is the
+    /// terminal window, or a popover hanging off it.
+    func secondaryWindow(for key: NSWindow?) -> NSWindow? {
+        var window = key
+        while let current = window {
+            if terminalWindows.contains(current) { return nil }
+            window = current.isSheet ? nil : current.parent
+        }
+        return key
+    }
+
+    private func update() {
+        let isSecondary = secondaryWindow(for: NSApp.keyWindow) != nil
+        if isSecondary != self.isSecondary { self.isSecondary = isSecondary }
+    }
+}
+
+/// Registers the window it lands in as the terminal window.
+struct TerminalWindowMarker: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { MarkerView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class MarkerView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { KeyWindow.shared.addTerminalWindow(window) }
+        }
+    }
 }

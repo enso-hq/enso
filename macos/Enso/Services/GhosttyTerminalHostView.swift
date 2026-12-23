@@ -349,7 +349,7 @@ final class SplitLayoutHostView: NSView {
         guard let surface = surfaces[id] else {
             // A sleeping pane has no surface; treat its header click like
             // any other pick of that tab — same path as the moon body.
-            store?.selection = id
+            store?.pickPane(id)
             return
         }
         window?.makeFirstResponder(surface)
@@ -1391,7 +1391,7 @@ private struct PaneHeaderControls: View {
     /// first — the new pane always opens beside the header that was clicked.
     private func split(_ direction: SplitDirection) {
         if store.selection != session.id {
-            store.setSelection(session.id, waking: true)
+            store.pickPane(session.id)
         }
         store.splitSelection(direction: direction)
     }

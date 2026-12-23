@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import Combine
 import GhosttyKit
 
@@ -344,15 +345,79 @@ final class GhosttySurfaceView: NSView, NSTextInputClient {
         // modifier translation behave like a native text view.
         keyTextAccumulator = []
         defer { keyTextAccumulator = nil }
+        // Ctrl chords come back with no text. An input method may take one
+        // for itself, to edit its composition or switch modes; that one gets
+        // no text from us either.
+        let isControlChord = event.modifierFlags.intersection([.control, .option, .command]) == .control
+        let wasComposing = hasMarkedText()
+        let inputSource = isControlChord ? Self.inputSourceID : nil
         interpretKeyEvents([event])
 
         if let texts = keyTextAccumulator, !texts.isEmpty {
             for text in texts {
                 sendKey(action: GHOSTTY_ACTION_PRESS, event: event, text: text)
             }
+        } else if isControlChord, !wasComposing, !hasMarkedText(), inputSource == Self.inputSourceID {
+            let text = Self.controlChordText(
+                characters: event.characters,
+                withoutControl: event.characters(byApplyingModifiers: event.modifierFlags.subtracting(.control))
+            )
+            let shifted = event.modifierFlags.contains(.shift)
+            sendKey(
+                action: GHOSTTY_ACTION_PRESS, event: event,
+                text: Self.wouldTypeEscapeCode(text, shifted: shifted, keyCode: event.keyCode) ? nil : text
+            )
         } else {
             sendKey(action: GHOSTTY_ACTION_PRESS, event: event, text: nil)
         }
+    }
+
+    /// The text to send with a Ctrl chord, as Ghostty.app does: what the key
+    /// types on the active layout without Ctrl. libghostty makes the control
+    /// byte from it; without it, it assumes a US keyboard and drops chords
+    /// that need Shift. Nil for keys that type nothing (arrows, function
+    /// keys) or a control character (Return, Tab, Esc, Backspace), which
+    /// libghostty encodes from the key itself.
+    static func controlChordText(characters: String?, withoutControl: String?) -> String? {
+        var text = characters
+        if let characters, characters.unicodeScalars.count == 1, characters.unicodeScalars.first!.value < 0x20 {
+            text = withoutControl
+        }
+        guard let text, let first = text.unicodeScalars.first else { return nil }
+        switch first.value {
+        case ..<0x20, 0x7F, 0xF700...0xF8FF: return nil
+        default: return text
+        }
+    }
+
+    /// Whether libghostty has no control byte for a Ctrl chord's text. It
+    /// then sends an escape code ("91;5u" for Ctrl+[), which shells print as
+    /// stray text. Without text it stays silent, unless the key sits where a
+    /// US keyboard has one with a control byte: that would send the wrong
+    /// byte, so such a chord keeps its text. Programs using the Kitty
+    /// keyboard protocol get the chord either way.
+    static func wouldTypeEscapeCode(_ text: String?, shifted: Bool, keyCode: UInt16) -> Bool {
+        guard let text, text.unicodeScalars.count == 1, let scalar = text.unicodeScalars.first,
+              scalar.isASCII, shifted || usKeysWithoutControlByte.contains(Int(keyCode))
+        else { return false }
+        switch scalar {
+        case "A"..."Z": return shifted || scalar == "I" || scalar == "M"
+        case "i", "m": return true
+        case "a"..."z", "0"..."9", " ", "/", "?", "\\", "]", "^", "_", "~": return false
+        default: return true
+        }
+    }
+
+    private static let usKeysWithoutControlByte: Set<Int> = [
+        kVK_ANSI_I, kVK_ANSI_M, kVK_ANSI_LeftBracket, kVK_ANSI_Minus, kVK_ANSI_Equal, kVK_ANSI_Semicolon,
+        kVK_ANSI_Quote, kVK_ANSI_Comma, kVK_ANSI_Period, kVK_ANSI_Grave,
+    ]
+
+    private static var inputSourceID: String? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let id = TISGetInputSourceProperty(source, kTISPropertyInputSourceID)
+        else { return nil }
+        return Unmanaged<CFString>.fromOpaque(id).takeUnretainedValue() as String
     }
 
     override func keyUp(with event: NSEvent) {
