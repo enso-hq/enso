@@ -11,7 +11,7 @@ struct AttachScriptTests {
         ("server_stop", false), ("stopped_by_restart", false), ("host_shutdown", false),
         ("holder_lost", false), ("signaled", false),
     ])
-    func onlyAnEndedShellClosesItsTab(reason: String, closes: Bool) throws {
+    func onlyAnEndedShellClosesItsTab(reason: String, closes: Bool) async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("EnsoAttachTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -38,8 +38,12 @@ struct AttachScriptTests {
         ]
         script.standardInput = FileHandle.nullDevice
         script.standardOutput = FileHandle.nullDevice
-        try script.run()
-        script.waitUntilExit()
+        // Not waitUntilExit: that holds the main actor, and the tests that
+        // run beside this one have deadlines.
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            script.terminationHandler = { _ in done.resume() }
+            do { try script.run() } catch { done.resume(throwing: error) }
+        }
         #expect(script.terminationStatus == 0)
         #expect(FileManager.default.fileExists(atPath: marker.path) == closes)
     }
