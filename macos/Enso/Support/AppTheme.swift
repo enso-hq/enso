@@ -174,20 +174,8 @@ enum AppAppearance: String, CaseIterable {
 /// sidebar's material under the window wash, 24pt corners, a dark-mode
 /// hairline, and the standard modal shadow pair. Pair it with a matching
 /// 24pt clipShape on the modal's content.
-///
-/// `undimmed`: the modal sits over the live window with no scrim (the space
-/// editor, so the chrome taking on the colour stays visible). Nothing dark
-/// rings it there, so it gets a hairline in both appearances and a tighter,
-/// lighter far shadow that lifts the card without shading the window.
 struct ModalFrostBackdrop: View {
-    var undimmed = false
     @Environment(\.colorScheme) private var colorScheme
-
-    private var rim: Color {
-        let dark = colorScheme == .dark
-        if undimmed { return dark ? .white.opacity(0.1) : .black.opacity(0.1) }
-        return .white.opacity(dark ? 0.05 : 0)
-    }
 
     var body: some View {
         FrostMaterial()
@@ -195,14 +183,10 @@ struct ModalFrostBackdrop: View {
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(rim, lineWidth: undimmed ? 0.5 : 1)
+                    .strokeBorder(.white.opacity(colorScheme == .dark ? 0.05 : 0), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
-            .shadow(
-                color: .black.opacity(undimmed ? (colorScheme == .dark ? 0.45 : 0.22) : 0.65),
-                radius: undimmed ? 36 : 70,
-                y: undimmed ? 16 : 30
-            )
+            .shadow(color: .black.opacity(0.65), radius: 70, y: 30)
     }
 }
 

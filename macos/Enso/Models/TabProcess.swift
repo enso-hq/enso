@@ -96,7 +96,7 @@ enum TabProcess: String, Hashable, Codable {
     /// title events can't offer, since preexec reports commands as typed
     /// and an alias like `c` never matches the table. The resolver decides
     /// idle vs running by process identity, so `.idle` (shell back at the
-    /// prompt) and `.shellExited` (dead tab) both clear unconditionally.
+    /// prompt) clears unconditionally.
     /// While something is running, the first table hit among the best-first
     /// candidates wins; a non-empty miss is authoritative — the foreground
     /// really is some process we have no artwork for, so it shows the
@@ -108,7 +108,7 @@ enum TabProcess: String, Hashable, Codable {
         switch resolution {
         case .unresolved:
             return current
-        case .idle, .shellExited:
+        case .idle:
             return nil
         case .running(let candidates):
             for candidate in candidates {

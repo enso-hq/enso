@@ -505,22 +505,14 @@ struct TerminalRootView: View {
 }
 
 /// Scaffold for owned in-window modals: a scrim that dismisses on tap
-/// (dimming, unless `dimsBackground` is false: then a clear catcher), with
-/// the sheet content layered above it.
+/// with the sheet content layered above it.
 private struct OwnedModalOverlay<Content: View>: View {
-    let dimsBackground: Bool
     let onDismiss: () -> Void
-    let content: Content
-
-    init(dimsBackground: Bool = true, onDismiss: @escaping () -> Void, @ViewBuilder content: () -> Content) {
-        self.dimsBackground = dimsBackground
-        self.onDismiss = onDismiss
-        self.content = content()
-    }
+    @ViewBuilder let content: Content
 
     var body: some View {
         ZStack {
-            Color.black.opacity(dimsBackground ? 0.5 : 0)
+            Color.black.opacity(0.5)
                 .contentShape(Rectangle())
                 .onTapGesture { onDismiss() }
                 .ignoresSafeArea()
@@ -1137,11 +1129,6 @@ private struct FullScreenLightsCapsule: View {
     @ObservedObject private var runtime = GhosttyRuntime.shared
     @Environment(\.colorScheme) private var colorScheme
 
-    init(isOnTerminal: Bool, toneDriver: SpaceToneDriver) {
-        self.isOnTerminal = isOnTerminal
-        self.toneDriver = toneDriver
-    }
-
     var body: some View {
         let frost = SpaceTone.untintedFrost
         let ink = PaneHeaderInk(scheme: runtime.terminalColorScheme).base
@@ -1225,6 +1212,7 @@ private struct SidebarResizeHandle: View {
                     withAnimation(.easeOut(duration: 0.18)) {
                         store.setSidebarWidth(TerminalSessionStore.defaultSidebarWidth)
                     }
+                    store.saveSidebarWidth()
                 }
                 .padding(.top, 40)
         }
@@ -1241,7 +1229,10 @@ private struct SidebarResizeHandle: View {
                     if dragStartWidth == nil { dragStartWidth = base }
                     store.setSidebarWidth(base + (value.location.x - value.startLocation.x))
                 }
-                .onEnded { _ in dragStartWidth = nil }
+                .onEnded { _ in
+                    dragStartWidth = nil
+                    store.saveSidebarWidth()
+                }
         )
     }
 }

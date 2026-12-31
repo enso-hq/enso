@@ -349,7 +349,7 @@ final class SplitLayoutHostView: NSView {
         guard let surface = surfaces[id] else {
             // A sleeping pane has no surface; treat its header click like
             // any other pick of that tab — same path as the moon body.
-            store?.selection = id
+            store?.pickPane(id)
             return
         }
         window?.makeFirstResponder(surface)
@@ -1274,15 +1274,8 @@ nonisolated enum PaneHeaderGlyph: Shape {
             path.addLines(points.map { CGPoint(x: $0.0, y: $0.1) })
         }
         switch self {
-        case .splitRight, .splitDown:
-            path.addRoundedRect(
-                in: CGRect(x: 1.5, y: 2.5, width: 13, height: 11),
-                cornerSize: CGSize(width: 2.5, height: 2.5), style: .circular
-            )
-            line(self == .splitRight ? [(9.5, 2.5), (9.5, 13.5)] : [(1.5, 9.5), (14.5, 9.5)])
-        case .close:
-            line([(4, 4), (12, 12)])
-            line([(12, 4), (4, 12)])
+        case .splitRight, .splitDown, .close:
+            break
         case .more:
             for x in [3.5, 8, 12.5] {
                 path.addEllipse(in: CGRect(x: x - 1.3, y: 6.7, width: 2.6, height: 2.6))
@@ -1398,7 +1391,7 @@ private struct PaneHeaderControls: View {
     /// first — the new pane always opens beside the header that was clicked.
     private func split(_ direction: SplitDirection) {
         if store.selection != session.id {
-            store.setSelection(session.id, waking: true)
+            store.pickPane(session.id)
         }
         store.splitSelection(direction: direction)
     }

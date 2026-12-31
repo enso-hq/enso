@@ -123,13 +123,22 @@ assert any(e["event"] == "launch" and e["agent"] == "claude" and e["sessionId"] 
 run claude "$OUT/argv1b" "again"
 check "claude injection: fresh id per launch" test "$(argv_line "$OUT/argv1b" 2)" != "$INJECTED_ID"
 
-# --- claude: user --resume passthrough ------------------------------------
+# --- claude: user-chosen session keeps its flags, gains the hooks ----------
+
+# Argv is exactly --settings <our hooks JSON> followed by the user's args.
+hooks_then() { # hooks_then <argv-file> [user args...]
+    local file="$1"
+    shift
+    [[ "$(argv_line "$file" 1)" == "--settings" ]] || return 1
+    python3 -c 'import json,sys; h=json.loads(sys.argv[1])["hooks"]; assert {"SessionStart","SessionEnd","Notification","Stop"} <= set(h)' \
+        "$(argv_line "$file" 2)" || return 1
+    [[ "$(tail -n +3 "$file")" == "$(printf '%s\n' "$@")" ]]
+}
 
 BEFORE=$(map_lines)
 run claude "$OUT/argv2" --resume abc-123
 check "claude --resume: stdout empty" stdout_empty
-check "claude --resume: argv untouched" \
-    test "$(argv_count "$OUT/argv2")" = "2" -a "$(argv_line "$OUT/argv2" 1)" = "--resume" -a "$(argv_line "$OUT/argv2" 2)" = "abc-123"
+check "claude --resume: hooks added, args intact, no --session-id" hooks_then "$OUT/argv2" --resume abc-123
 check "claude --resume: user-session recorded" \
     python3 -c '
 import json, sys
@@ -138,10 +147,34 @@ assert events[-1]["event"] == "user-session" and events[-1]["sessionId"] == "abc
 ' "$MAP_FILE"
 check "claude --resume: exactly one new map line" test "$(map_lines)" = "$((BEFORE + 1))"
 
-# --continue must also suppress injection.
+# The recorded argv is the user's own, so a restore never replays our hooks.
+check "claude --resume: recorded argv has no injected settings" \
+    python3 -c '
+import base64, json, sys
+last = [json.loads(l) for l in open(sys.argv[1])][-1]
+assert base64.b64decode(last["argvB64"]) == b"--resume\0abc-123\0", last
+' "$MAP_FILE"
+
 run claude "$OUT/argv2b" --continue
-check "claude --continue: argv untouched" \
-    test "$(argv_count "$OUT/argv2b")" = "1" -a "$(argv_line "$OUT/argv2b" 1)" = "--continue"
+check "claude --continue: hooks added, args intact" hooks_then "$OUT/argv2b" --continue
+run claude "$OUT/argv2c" --model opus -r abc-123 --fork-session "go on"
+check "claude -r with other args: hooks added, args intact" \
+    hooks_then "$OUT/argv2c" --model opus -r abc-123 --fork-session "go on"
+
+# The user's own --settings travels alone, wherever it sits.
+argv_is() { # argv_is <argv-file> [args...]
+    local file="$1"
+    shift
+    [[ "$(cat "$file")" == "$(printf '%s\n' "$@")" ]]
+}
+run claude "$OUT/argv2d" --resume abc-123 --settings '{"x":1}'
+check "claude --resume then --settings: argv untouched" argv_is "$OUT/argv2d" --resume abc-123 --settings '{"x":1}'
+run claude "$OUT/argv2e" --settings='{"x":1}' --continue
+check "claude --settings= then --continue: argv untouched" argv_is "$OUT/argv2e" --settings='{"x":1}' --continue
+run claude "$OUT/argv2f" --continue --settings='{"x":1}'
+check "claude --continue then --settings=: argv untouched" argv_is "$OUT/argv2f" --continue --settings='{"x":1}'
+run claude "$OUT/argv2g" --continue -- --settings
+check "claude --settings after --: a prompt, hooks still added" hooks_then "$OUT/argv2g" --continue -- --settings
 
 # --- claude: subcommand passthrough ---------------------------------------
 
@@ -151,6 +184,22 @@ check "claude mcp list: stdout empty" stdout_empty
 check "claude mcp list: argv untouched" \
     test "$(argv_count "$OUT/argv3")" = "2" -a "$(argv_line "$OUT/argv3" 1)" = "mcp" -a "$(argv_line "$OUT/argv3" 2)" = "list"
 check "claude mcp list: nothing recorded" test "$(map_lines)" = "$BEFORE"
+
+# Background-session commands must reach claude as the first argument: behind
+# injected flags it reads them as a prompt.
+BEFORE=$(map_lines)
+for command in attach logs stop kill rm respawn; do
+    run claude "$OUT/argv3b" "$command" abc-123
+    check "claude $command: argv untouched" argv_is "$OUT/argv3b" "$command" abc-123
+done
+check "claude background commands: nothing recorded" test "$(map_lines)" = "$BEFORE"
+
+# A quoted prompt that only starts with such a word is still a prompt.
+BEFORE=$(map_lines)
+run claude "$OUT/argv3c" "stop the dev server"
+check "claude 'stop the dev server': still an injected prompt" \
+    test "$(argv_line "$OUT/argv3c" 1)" = "--session-id" -a "$(argv_line "$OUT/argv3c" 5)" = "stop the dev server"
+check "claude 'stop the dev server': launch recorded" test "$(map_lines)" = "$((BEFORE + 1))"
 
 # --- claude: user --settings collision ------------------------------------
 
@@ -350,6 +399,28 @@ import json, sys
 events = [json.loads(l) for l in open(sys.argv[1])]
 assert events[-1]["event"] == "user-session" and events[-1]["sessionId"] == sys.argv[2]
 ' "$MAP_FILE" "$OLD_UUID"
+
+# --- claude: versions without --session-id get no injected flags --------------
+
+cat > "$OLD_BIN/claude" <<'EOF'
+#!/bin/bash
+if [[ "${1:-}" == "--help" ]]; then
+    echo "Usage: claude [options] [prompt]"
+    exit 0
+fi
+: > "${FAKE_ARGV_FILE:?}"
+for arg in "$@"; do printf '%s\n' "$arg" >> "$FAKE_ARGV_FILE"; done
+exit 0
+EOF
+chmod 755 "$OLD_BIN/claude"
+
+env "${SCRUB[@]}" PATH="$SHIM_BIN:$OLD_BIN:/usr/bin:/bin" \
+    ENSO_TAB_ID="$TAB_ID" \
+    ENSO_SHIM_DIR="$SHIM_BIN" \
+    ENSO_SESSIONS_DIR="$SESSIONS" \
+    FAKE_ARGV_FILE="$OUT/argv16b" \
+    "$SHIM_BIN/claude" --resume "$OLD_UUID" > "$OUT/stdout" 2> "$OUT/stderr"
+check "claude old version resume: argv untouched" argv_is "$OUT/argv16b" --resume "$OLD_UUID"
 
 # --- launch-context recording: argvB64 + configDir ---------------------------
 

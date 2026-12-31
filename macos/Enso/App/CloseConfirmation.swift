@@ -77,8 +77,7 @@ enum CloseConfirmation {
     /// off, or when the group has nothing left to lose.
     static func consentsToClose(
         _ store: TerminalSessionStore,
-        sessionIDs: Set<TerminalSession.ID>,
-        subject: Subject = .tabs
+        sessionIDs: Set<TerminalSession.ID>
     ) -> Bool {
         guard isEnabled else { return true }
         guard let stake = stake(store, sessionIDs: sessionIDs) else { return true }
@@ -86,16 +85,13 @@ enum CloseConfirmation {
         let plural = sessionIDs.count > 1
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = switch subject {
-        case .space: "Delete this space?"
-        case .tabs: plural ? "Close these tabs?" : "Close this tab?"
-        }
-        alert.informativeText = informativeText(for: stake, subject: subject, plural: plural)
+        alert.messageText = plural ? "Close these tabs?" : "Close this tab?"
+        alert.informativeText = informativeText(for: stake, subject: .tabs, plural: plural)
 
         // The destructive button keeps the primary position but not the
         // Return key: a guard in front of a destructive action must not
         // have a destructive default, so Return cancels…
-        let proceed = alert.addButton(withTitle: subject == .space ? "Delete" : "Close")
+        let proceed = alert.addButton(withTitle: "Close")
         proceed.keyEquivalent = ""
         let cancel = alert.addButton(withTitle: "Cancel")
         cancel.keyEquivalent = "\r"

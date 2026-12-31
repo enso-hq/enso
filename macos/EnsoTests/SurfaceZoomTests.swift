@@ -11,7 +11,6 @@ struct SurfaceZoomTests {
         GhosttySurfaceView(
             workingDirectory: NSTemporaryDirectory(),
             environmentVariables: [:],
-            initialInput: nil,
             fontSize: fontSize
         )
     }

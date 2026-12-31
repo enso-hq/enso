@@ -12,6 +12,7 @@ struct ContentView: View {
 
     var body: some View {
         TerminalRootView(store: store)
+            .background(TerminalWindowMarker())
     }
 }
 

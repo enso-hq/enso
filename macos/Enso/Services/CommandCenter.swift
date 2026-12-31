@@ -372,7 +372,6 @@ final class CommandCenter: ObservableObject {
             title: session.title,
             context: session.isSleeping ? session.displayWorkingDirectory : folder?.title,
             contextSymbol: (folder == nil || session.isSleeping) ? nil : "folder",
-            verb: "Switch",
             section: .recentTabs,
             kindLabel: "Tab"
         ) { [weak store] in
@@ -392,7 +391,6 @@ final class CommandCenter: ObservableObject {
                 icon: .space(space.icon),
                 title: space.name,
                 context: nil,
-                verb: "Go",
                 section: .spaces,
                 kindLabel: "Space"
             ) { [weak store] in
@@ -424,7 +422,6 @@ final class CommandCenter: ObservableObject {
                 icon: .line("LineFolderTab16"),
                 title: "New Tab in \(folder.title)",
                 context: nil,
-                verb: "Open",
                 section: section
             ) { [weak store] in
                 store?.createSession(inFolder: folder.id)
@@ -437,7 +434,6 @@ final class CommandCenter: ObservableObject {
             icon: .line("TerminalPlus16"),
             title: "New Tab",
             context: folder == nil ? nil : "Top Level",
-            verb: "Open",
             section: section
         ) { [weak store] in
             store?.createSession(workingDirectory: NSHomeDirectory())
@@ -450,7 +446,6 @@ final class CommandCenter: ObservableObject {
                 icon: .line("LineFolderTab16"),
                 title: "New Tab in Current Folder",
                 context: Self.folderName(for: cwd),
-                verb: "Open",
                 section: section
             ) { [weak store] in
                 store?.createSession(besideSelectionWithWorkingDirectory: cwd)
@@ -472,7 +467,6 @@ final class CommandCenter: ObservableObject {
                 icon: .symbol(icon),
                 title: title,
                 context: current == value ? "Current" : nil,
-                verb: "Apply",
                 section: .appearance
             ) {
                 AppAppearance.set(value)
@@ -503,8 +497,7 @@ final class CommandCenter: ObservableObject {
             id: "cmd-auto-rename-tab",
             icon: .line("LineAutoRename16"),
             title: "Auto Rename Tab",
-            context: nil,
-            verb: "Run"
+            context: nil
         ) { [weak store] in
             guard let store, let selection = store.selection else { return }
             TabAutoNamer.shared.forceName(selection)
@@ -516,8 +509,7 @@ final class CommandCenter: ObservableObject {
             id: "cmd-settings",
             icon: .line("LineSettings16"),
             title: "Settings",
-            context: nil,
-            verb: "Run"
+            context: nil
         ) { [weak self] in
             self?.openWindow?(id: SettingsPanel.windowID)
         }
@@ -538,8 +530,7 @@ final class CommandCenter: ObservableObject {
             id: "cmd-new-folder",
             icon: .line("FolderPlus16"),
             title: "New Folder",
-            context: nil,
-            verb: "Run"
+            context: nil
         ) { [weak store] in
             // Its name is typed in the sidebar next: after close() has given
             // the terminal the keyboard back, not before.
@@ -550,8 +541,7 @@ final class CommandCenter: ObservableObject {
             id: "cmd-new-space",
             icon: .line("LineNewSpace16"),
             title: "New Space",
-            context: nil,
-            verb: "Run"
+            context: nil
         ) { [weak store] in
             store?.createSpace(name: "", icon: .dot)
         })
@@ -560,8 +550,7 @@ final class CommandCenter: ObservableObject {
             id: "cmd-check-updates",
             icon: .line("LineUpdates16"),
             title: "Check for Updates",
-            context: nil,
-            verb: "Run"
+            context: nil
         ) { [weak store] in
             // All update feedback lives in the sidebar card; surface it.
             store?.isSidebarVisible = true
@@ -577,7 +566,6 @@ final class CommandCenter: ObservableObject {
                 icon: .line("LineNews16"),
                 title: "What's New",
                 context: "Version \(UpdateController.shared.currentVersion)",
-                verb: "Open",
                 searchAliases: ["Changelog", "Release Notes"]
             ) {
                 UpdateController.shared.showChangelog()
@@ -588,8 +576,7 @@ final class CommandCenter: ObservableObject {
             id: "cmd-toggle-appearance",
             icon: .line("LineTheme16"),
             title: "Toggle Light/Dark Mode",
-            context: nil,
-            verb: "Run"
+            context: nil
         ) {
             AppAppearance.toggle()
         })
@@ -599,7 +586,6 @@ final class CommandCenter: ObservableObject {
             icon: .line("LineAppearance16"),
             title: "Change Appearance",
             context: nil,
-            verb: "Open",
             keepsOpen: true
         ) { [weak self] in
             self?.openAppearanceMenu()
@@ -611,7 +597,6 @@ final class CommandCenter: ObservableObject {
                 icon: .line("LineRename16"),
                 title: "Rename Tab",
                 context: nil,
-                verb: "Rename",
                 keepsOpen: true
             ) { [weak self] in
                 self?.beginRename()
@@ -624,7 +609,6 @@ final class CommandCenter: ObservableObject {
                 icon: .line("LineSplitRight16"),
                 title: "Split Right",
                 context: "⌘D",
-                verb: "Split",
                 searchAliases: ["Split Horizontally", "Split Pane", "Vertical Split"]
             ) { [weak store] in
                 store?.splitSelection(direction: .horizontal)
@@ -635,7 +619,6 @@ final class CommandCenter: ObservableObject {
                 icon: .line("LineSplitDown16"),
                 title: "Split Down",
                 context: "⇧⌘D",
-                verb: "Split",
                 searchAliases: ["Split Vertically", "Split Pane", "Horizontal Split"]
             ) { [weak store] in
                 store?.splitSelection(direction: .vertical)
@@ -645,8 +628,7 @@ final class CommandCenter: ObservableObject {
                 id: "cmd-duplicate-tab",
                 icon: .line("LineDuplicate16"),
                 title: "Duplicate Tab",
-                context: nil,
-                verb: "Open"
+                context: nil
             ) { [weak store] in
                 guard let store, let session = store.selectedSession else { return }
                 store.createSession(workingDirectory: session.workingDirectory)
@@ -664,7 +646,6 @@ final class CommandCenter: ObservableObject {
                 icon: .line(sleepsOnClose ? "LineSleep16" : "LineClose16"),
                 title: sleepsOnClose ? "Put Tab to Sleep" : "Close Tab",
                 context: sleepsOnClose ? nil : "⌘W",
-                verb: "Run",
                 searchAliases: sleepsOnClose ? ["Close Tab", "Sleep Tab"] : []
             ) { [weak store] in
                 guard let store, let selection = store.selection else { return }
@@ -684,7 +665,6 @@ final class CommandCenter: ObservableObject {
                     icon: .line("LineWake16"),
                     title: "Wake Tab",
                     context: nil,
-                    verb: "Run",
                     searchAliases: ["Resume Tab"]
                 ) { [weak store] in
                     guard let store, let selection = store.selection else { return }
@@ -696,8 +676,7 @@ final class CommandCenter: ObservableObject {
                 id: "cmd-close-other-tabs",
                 icon: .line("LineCloseOtherTabs16"),
                 title: "Close Other Tabs",
-                context: nil,
-                verb: "Run"
+                context: nil
             ) { [weak store] in
                 guard let store, let selection = store.selection else { return }
                 let others = store.activeSpace.sessions.map(\.id).filter { $0 != selection }
@@ -710,8 +689,7 @@ final class CommandCenter: ObservableObject {
                 id: "cmd-copy-cwd",
                 icon: .line("LineCopy16"),
                 title: "Copy Working Directory",
-                context: nil,
-                verb: "Copy"
+                context: nil
             ) { [weak store] in
                 guard let session = store?.selectedSession else { return }
                 NSPasteboard.general.clearContents()
@@ -722,8 +700,7 @@ final class CommandCenter: ObservableObject {
                 id: "cmd-open-in-finder",
                 icon: .line("LineFinder16"),
                 title: "Open in Finder",
-                context: nil,
-                verb: "Open"
+                context: nil
             ) { [weak store] in
                 guard let session = store?.selectedSession else { return }
                 NSWorkspace.shared.open(URL(fileURLWithPath: session.workingDirectory, isDirectory: true))
@@ -734,8 +711,7 @@ final class CommandCenter: ObservableObject {
                     id: "cmd-move-\(space.id)",
                     icon: .space(space.icon),
                     title: "Move Tab to \(space.name)",
-                    context: nil,
-                    verb: "Run"
+                    context: nil
                 ) { [weak store] in
                     guard let store, let selection = store.selection else { return }
                     store.moveToEnd([selection], ofSpace: space.id)
@@ -749,7 +725,6 @@ final class CommandCenter: ObservableObject {
             icon: .line("LineRename16"),
             title: "Rename Space",
             context: nil,
-            verb: "Rename",
             keepsOpen: true
         ) { [weak self] in
             self?.beginSpaceRename()
@@ -759,8 +734,7 @@ final class CommandCenter: ObservableObject {
             id: "cmd-toggle-sidebar",
             icon: .line("SidebarLine16"),
             title: store.isSidebarVisible ? "Hide Sidebar" : "Show Sidebar",
-            context: nil,
-            verb: "Run"
+            context: nil
         ) { [weak store] in
             store?.isSidebarVisible.toggle()
         })
@@ -772,7 +746,6 @@ final class CommandCenter: ObservableObject {
                 icon: .symbol("gauge.with.dots.needle.33percent"),
                 title: PerfBarController.shared.toggleTitle,
                 context: "⇧⌥⌘P",
-                verb: "Run",
                 searchAliases: ["Performance", "Perf Bar", "Diagnostics"]
             ) {
                 PerfBarController.shared.toggleVisibility()
@@ -782,7 +755,6 @@ final class CommandCenter: ObservableObject {
                 icon: .symbol("stopwatch"),
                 title: "Run Space Switch Test (Paced)",
                 context: nil,
-                verb: "Run",
                 searchAliases: ["Performance", "Benchmark"]
             ) {
                 SpaceSwitchTest.shared.startFromPalette(.paced)
@@ -792,7 +764,6 @@ final class CommandCenter: ObservableObject {
                 icon: .symbol("stopwatch"),
                 title: "Run Space Switch Test (Burst)",
                 context: nil,
-                verb: "Run",
                 searchAliases: ["Performance", "Benchmark"]
             ) {
                 SpaceSwitchTest.shared.startFromPalette(.burst)
@@ -866,7 +837,6 @@ struct PaletteItem: Identifiable {
     /// Small SF Symbol shown before the trailing context text (e.g. a
     /// folder glyph next to a folder name).
     var contextSymbol: String? = nil
-    let verb: String
     /// Which grouped section this row falls under.
     var section: Section = .commands
     /// A dimmed suffix after the title naming the result kind ("Tab"),

@@ -18,10 +18,6 @@ enum EnsoServer {
     static let restoreKey = "ENSO_ATTACH_RESTORE"
     static let externalKey = "ENSO_ATTACH_EXTERNAL"
 
-    /// Read by the quit guard: with every program in the core, a quit only
-    /// detaches, so it never asks.
-    nonisolated static let quitEndsNothing = true
-
     /// The server terminal name for a tab: 1-32 of a-z 0-9 - _.
     static func terminalName(for id: UUID) -> String {
         "enso-" + id.uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(12)
@@ -77,11 +73,13 @@ enum EnsoServer {
             let candidates = [installed, realHome + "/Library/Caches/enso-server/target/debug/enso-server"]
             return candidates.first { files.isExecutableFile(atPath: $0) } ?? candidates[0]
         }
-        if let have = version(of: installed) {
+        var current = version(of: installed)
+        if let have = current {
             // Never backwards: another channel may have installed a newer one.
             if older(have, than: shipped) {
                 let said = run(installed, ["update", "--from", bundled], timeout: 90)
                 NSLog("Enso Server: update \(have) -> \(shipped): \(said ?? "no answer")")
+                current = version(of: installed)
             }
         } else {
             // The installer links the command into ~/.local/bin, which most
@@ -89,8 +87,9 @@ enum EnsoServer {
             try? files.createDirectory(atPath: realHome + "/.local/bin", withIntermediateDirectories: true)
             let said = run(bundled, ["--enso-install-bundle", bundled, installed], timeout: 90)
             NSLog("Enso Server: install \(shipped): \(said ?? "no answer")")
+            current = version(of: installed)
         }
-        guard let now = version(of: installed) else {
+        guard let now = current else {
             // The install did not take (a read-only home, a damaged copy).
             // Tabs still work from the copy inside the app.
             NSLog("Enso Server: no working install at \(installed); running the bundled copy")
@@ -137,12 +136,17 @@ enum EnsoServer {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
+        // Not waitUntilExit(): it returns some 70 ms after the command is
+        // gone, and a launch runs several in a row on the main thread. The
+        // handler never runs on the main queue, which is blocked below.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         guard (try? process.run()) != nil else { return nil }
         let answer = LineBuffer()
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
             answer.data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+            exited.wait()
             done.signal()
         }
         guard done.wait(timeout: .now() + timeout) == .success else {
@@ -196,15 +200,22 @@ enum EnsoServer {
         state() { limit 5 "$HC" get "$NAME" --json 2>&1; }
         live() { state | grep -q '"state":"live"'; }
         # 0: running. 1: ended (the shell exited, or the tab was closed or
-        # slept). 2: the core no longer has it (the core's holder died).
-        # 3: no answer; a restarting core gives none for a few seconds.
+        # slept). 2: the core no longer has it (its holder died, or the core
+        # was stopped or lost). 3: no answer; a restarting core gives none
+        # for a few seconds.
         check() {
           n=0
           while [ $n -lt 8 ]; do
-            case "$(state)" in
+            answer=$(state)
+            case "$answer" in
               *'"state":"live"'*) return 0 ;;
-              *'"reason":"holder_lost"'*|*'"kind":"not_found"'*) return 2 ;;
-              *'"state":"finished"'*) return 1 ;;
+              *'"kind":"not_found"'*) return 2 ;;
+              *'"state":"finished"'*)
+                # Only these two are the user's: 1 deletes the tab.
+                case "$answer" in
+                  *'"reason":"exited"'*|*'"reason":"killed"'*) return 1 ;;
+                esac
+                return 2 ;;
             esac
             n=$((n + 1)); sleep 1
           done
@@ -262,6 +273,13 @@ enum EnsoServer {
           fi
           if ! result=$(limit 30 "$HC" run --json --bg --no-parent --name "$NAME" --cwd "$\(cwdKey)" -- /usr/bin/env "$@" 2>&1); then
             live && break
+            # A tab whose shell ended first gets here before a stopping core
+            # is gone: give it time instead of asking for Return.
+            case "$result" in
+              *"the core is stopping"*)
+                waits=$((${waits:-0} + 1))
+                [ $waits -le 20 ] && sleep 1 && continue ;;
+            esac
             retry "Enso Server could not open this tab: $result"
             continue
           fi
@@ -345,17 +363,6 @@ enum EnsoServer {
         return process
     }
 
-    /// A failed inventory is not an empty one. Never expire tabs on a guess.
-    static func liveTerminalNames() async -> Set<String>? {
-        let path = serverPath
-        return await Task.detached(priority: .utility) {
-            guard let reply = run(path, ["ls", "--json"], timeout: 5),
-                  let object = try? JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any],
-                  let rows = object["terminals"] as? [[String: Any]] else { return nil }
-            return Set(rows.flatMap { [$0["name"] as? String, $0["address"] as? String].compactMap { $0 } })
-        }.value
-    }
-
     /// Only a confirmed shell exit may remove a tab. An interrupted attach
     /// or a lost holder must leave the tab and its restore records intact.
     private static func exitMarker(for id: UUID) -> String {
@@ -422,6 +429,8 @@ final class EnsoServerEvents {
     private(set) var names: [UUID: String] = [:]
     private var shells: [UUID: Int] = [:]
     private var foregrounds: [UUID: Foreground] = [:]
+    /// Tabs whose terminal reports `working`; mirrored into the store.
+    private var working: Set<UUID> = []
 
     init(store: TerminalSessionStore? = nil) {
         self.store = store
@@ -521,6 +530,8 @@ final class EnsoServerEvents {
         shells[id] = nil
         foregrounds[id] = nil
         sentTitles[address] = nil
+        working.remove(id)
+        store?.setWorking(id, false)
     }
 
     func handle(_ message: [String: Any]) {
@@ -534,7 +545,9 @@ final class EnsoServerEvents {
             shells.removeAll()
             foregrounds.removeAll()
             sentTitles.removeAll()
+            working.removeAll()
             for terminal in terminals where terminal["state"] as? String == "live" { record(terminal) }
+            store?.setWorkingSessions(working)
             // --rm jobs can exit and disappear entirely while the app is
             // closed. Only a full snapshot can establish that absence.
             if terminals.allSatisfy({ $0["address"] is String && $0["state"] is String }) {
@@ -551,6 +564,9 @@ final class EnsoServerEvents {
         case "foreground":
             guard let id = tabs[address] else { return }
             apply(params["data"] as? [String: Any], to: id)
+        case "status":
+            guard let id = tabs[address] else { return }
+            noteStatus((params["data"] as? [String: Any])?["status"], for: id)
         case "finished", "removed":
             guard let id = tabs[address], addresses[id] == address else { return }
             forget(id)
@@ -622,7 +638,22 @@ final class EnsoServerEvents {
         let shell = ["zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "nu"].contains(root)
         shells[id] = shell || name == EnsoServer.terminalName(for: id) ? terminal["pid"] as? Int : nil
         apply(terminal["foreground"] as? [String: Any], to: id)
+        noteStatus(terminal["status"], for: id)
         if labels?[Self.showLabel] != nil { show(address) }
+    }
+
+    /// An agent's status as the core has it: `{app, state}` with a state of
+    /// working, idle, done, blocked or error; null once cleared, and absent
+    /// for a plain program. Only `working` is kept, for the sidebar's
+    /// activity dots.
+    private func noteStatus(_ status: Any?, for id: UUID) {
+        let isWorking = (status as? [String: Any])?["state"] as? String == "working"
+        if isWorking {
+            working.insert(id)
+        } else {
+            working.remove(id)
+        }
+        store?.setWorking(id, isWorking)
     }
 
     private func apply(_ data: [String: Any]?, to id: UUID) {

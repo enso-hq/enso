@@ -1,74 +1,15 @@
 import AppKit
 
-/// ⌘Q safety net. Quitting Enso kills every live terminal, so a quit
-/// request (⌘Q, app menu, or Dock) with sessions still running surfaces a
-/// native confirmation alert instead of terminating outright — the user has
-/// to say so. The alert runs modally, so consentsToTerminate blocks on the
-/// answer and there is no async quit state to track: NSApp.terminate calls
-/// applicationShouldTerminate on the same thread, and runModal doesn't
-/// re-enter it.
+/// Records, at quit, what the next launch needs to know. Quitting never
+/// asks: every tab's program keeps running in Enso Server.
 @MainActor
 final class QuitGuard {
     static let shared = QuitGuard()
 
     private weak var store: TerminalSessionStore?
 
-    /// Held only so cancelling can restore focus to the live selection.
     func attach(store: TerminalSessionStore) {
         self.store = store
-    }
-
-    /// Called from applicationShouldTerminate for every quit path.
-    /// Returns whether termination may proceed.
-    func consentsToTerminate() -> Bool {
-        // Nothing to lose, nothing to confirm.
-        guard let store, !store.sessions.isEmpty else { return true }
-        // Every tab's program keeps running in Enso Server: quitting ends
-        // nothing, so there is nothing to confirm.
-        guard !EnsoServer.quitEndsNothing else { return true }
-        // No visible window means no place to anchor a confirmation — and it
-        // covers logout/shutdown after windows close, where cancelling would
-        // make macOS report that Enso interrupted shutdown.
-        guard NSApp.windows.contains(where: \.isVisible) else { return true }
-
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Quit Enso?"
-        alert.informativeText = store.sessions.count == 1
-            ? "This will end your terminal session and anything running in it."
-            : "This will end all \(store.sessions.count) terminal sessions and anything running in them."
-
-        // Quit stays the first button so it keeps Return and the default
-        // styling — assigning it another key equivalent would replace both.
-        let quit = alert.addButton(withTitle: "Quit")
-        // Cancel is second, so it inherits Esc automatically.
-        alert.addButton(withTitle: "Cancel")
-
-        alert.centerOverAppWindow()
-
-        // ⌘Q again should confirm, but the alert has no button bound to it,
-        // so a monitor scoped to the modal session clicks Quit for the chord
-        // (performClick ends runModal with that button's code). Everything
-        // else passes through untouched — the modal loop already handles
-        // Return and Esc.
-        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
-            let isQuitChord = event.modifierFlags.contains(.command)
-                && event.charactersIgnoringModifiers?.lowercased() == "q"
-            guard isQuitChord else { return event }
-            quit.performClick(nil)
-            return nil
-        }
-        let response = alert.runModal()
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-        }
-
-        if response == .alertFirstButtonReturn {
-            return true
-        }
-        // Cancelled: hand focus back to the terminal the alert covered.
-        GhosttySurfaceManager.shared.restoreFocus(to: store.selection)
-        return false
     }
 
     /// Records which tabs were running an agent at quit. Written on every
@@ -77,6 +18,7 @@ final class QuitGuard {
     /// next launch "clean quit" apart from "crash" (an empty tab map is
     /// itself meaningful: nothing agent-related was running).
     func writeQuitSnapshot() {
+        store?.settleTitles()
         // A read-only launch (state.json came from a newer build) knows
         // only a slice of the real tabs, so its snapshot would read as
         // "these were the only agents running" — and the omitted tabs lose
@@ -160,7 +102,6 @@ extension NSAlert {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard QuitGuard.shared.consentsToTerminate() else { return .terminateCancel }
         QuitGuard.shared.writeQuitSnapshot()
         return .terminateNow
     }

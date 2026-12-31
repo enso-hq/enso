@@ -67,9 +67,6 @@ struct WhatsNewSheet: View {
     }
 
     let content: Content
-    /// False when presented inside a native macOS sheet, which brings its
-    /// own background, radius, and shadow.
-    var ownsChrome: Bool = true
     /// True when the notes belong to a pending update (Update Now / Skip
     /// footer); false when they're the running version's own changelog,
     /// opened on demand — nothing to install, so just a Done button.
@@ -188,12 +185,8 @@ struct WhatsNewSheet: View {
             .keyboardShortcut(.cancelAction)
             .padding(10)
         }
-        .clipShape(RoundedRectangle(cornerRadius: ownsChrome ? 24 : 0, style: .continuous))
-        .background {
-            if ownsChrome {
-                ModalFrostBackdrop()
-            }
-        }
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background { ModalFrostBackdrop() }
     }
 
     private var notesList: some View {

@@ -60,10 +60,10 @@ enum AgentLaunchSanitizer {
             "--mcp-config", "--tools",
         ],
         nonRestorableCommands: [
-            "agents", "auth", "auto-mode", "api-key", "config", "daemon",
-            "doctor", "gateway", "install", "mcp", "plugin", "plugins",
-            "project", "rc", "remote-control", "setup-token", "ultrareview",
-            "update", "upgrade",
+            "agents", "attach", "auth", "auto-mode", "api-key", "config",
+            "daemon", "doctor", "gateway", "install", "kill", "logs", "mcp",
+            "plugin", "plugins", "project", "rc", "remote-control", "respawn",
+            "rm", "setup-token", "stop", "ultrareview", "update", "upgrade",
         ],
         droppedOptions: [
             "--continue", "-c", "--file", "--fork-session", "--from-pr",

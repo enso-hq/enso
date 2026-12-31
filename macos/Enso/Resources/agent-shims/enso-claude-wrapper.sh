@@ -3,7 +3,8 @@
 #
 # Inside an Enso terminal (ENSO_TAB_ID set) session launches get a freshly
 # minted --session-id (claude hard-errors on a reused id, so never a stable
-# one) plus SessionStart/SessionEnd hooks that report the live session id to
+# one, and none when the user picked a session with --resume or the like)
+# plus SessionStart/SessionEnd hooks that report the live session id to
 # the tab's map file in ENSO_SESSIONS_DIR. That map is what lets the app
 # resume the conversation after a relaunch. Outside Enso, or on any internal
 # failure, the real claude runs exactly as if this wrapper didn't exist.
@@ -133,12 +134,13 @@ enso_is_session_choice_flag() {
     return 1
 }
 
-# claude 2.1.208 subcommands; none of them starts a conversation.
+# claude 2.1.208 subcommands, then the background-session ones of 2.1.357;
+# none of them starts a conversation.
 enso_is_subcommand() {
     case "$1" in
         agents|auth|auto-mode|doctor|gateway|install|mcp|plugin|plugins|\
         project|setup-token|ultrareview|update|upgrade|daemon|rc|\
-        remote-control|config|api-key)
+        remote-control|config|api-key|attach|logs|stop|kill|rm|respawn)
             return 0 ;;
     esac
     return 1
@@ -174,6 +176,13 @@ enso_scan_args() {
                     [[ -n "$next" && "$next" != -* ]] && enso_user_session_id="$next"
                     ;;
             esac
+            # The user's own --settings may still follow.
+            for next in "${args[@]:$((i + 1))}"; do
+                case "$next" in
+                    --) break ;;
+                    --settings|--settings=*) enso_user_settings=true ;;
+                esac
+            done
             return 0
         fi
         case "$arg" in
@@ -250,9 +259,32 @@ fi
 # nested claude runs inside it stay out of the tab's map.
 export ENSO_AGENT_ACTIVE=1
 
+enso_relay="${ENSO_SHIM_DIR:-$enso_self_dir}/enso-hook-relay"
+enso_inject_hooks=true
+if [[ "$enso_user_settings" == true || ! -x "$enso_relay" ]]; then
+    # Two --settings flags REPLACE each other (which one wins is version
+    # dependent), so the user's own --settings must travel alone. Degraded
+    # mode: launch record only, still resumable.
+    enso_inject_hooks=false
+fi
+
+# claude merges hooks from different settings sources, so injecting ours
+# never disables the user's own hooks. SessionStart/SessionEnd feed restore;
+# Notification (claude is waiting on a permission prompt or input) and Stop
+# (claude finished responding) feed the app's live attention watcher.
+enso_relay_json="$(enso_json_escape "$enso_relay")"
+enso_hook_entry='[{"matcher":"","hooks":[{"type":"command","command":"\"'"$enso_relay_json"'\" claude","timeout":10}]}]'
+ENSO_HOOKS_JSON='{"hooks":{"SessionStart":'"$enso_hook_entry"',"SessionEnd":'"$enso_hook_entry"',"Notification":'"$enso_hook_entry"',"Stop":'"$enso_hook_entry"'}}'
+
 if [[ "$enso_mode" == "user-session" ]]; then
     enso_record user-session "$enso_user_session_id" "$@"
-    exec "$REAL" "$@"
+    # Only --session-id clashes with the user's choice. The hooks still have
+    # to travel: they report the id --continue or the picker lands on, a
+    # later /clear, and the end of the session.
+    if [[ "$enso_inject_hooks" == false ]] || ! enso_supports_session_id; then
+        exec "$REAL" "$@"
+    fi
+    exec "$REAL" --settings "$ENSO_HOOKS_JSON" "$@"
 fi
 
 if ! enso_supports_session_id; then
@@ -266,20 +298,8 @@ fi
 
 enso_record launch "$ENSO_SESSION_ID" "$@"
 
-enso_relay="${ENSO_SHIM_DIR:-$enso_self_dir}/enso-hook-relay"
-if [[ "$enso_user_settings" == true || ! -x "$enso_relay" ]]; then
-    # Two --settings flags REPLACE each other (which one wins is version
-    # dependent), so the user's own --settings must travel alone. Degraded
-    # mode: launch record only, still resumable.
+if [[ "$enso_inject_hooks" == false ]]; then
     exec "$REAL" --session-id "$ENSO_SESSION_ID" "$@"
 fi
-
-# claude merges hooks from different settings sources, so injecting ours
-# never disables the user's own hooks. SessionStart/SessionEnd feed restore;
-# Notification (claude is waiting on a permission prompt or input) and Stop
-# (claude finished responding) feed the app's live attention watcher.
-enso_relay_json="$(enso_json_escape "$enso_relay")"
-enso_hook_entry='[{"matcher":"","hooks":[{"type":"command","command":"\"'"$enso_relay_json"'\" claude","timeout":10}]}]'
-ENSO_HOOKS_JSON='{"hooks":{"SessionStart":'"$enso_hook_entry"',"SessionEnd":'"$enso_hook_entry"',"Notification":'"$enso_hook_entry"',"Stop":'"$enso_hook_entry"'}}'
 
 exec "$REAL" --session-id "$ENSO_SESSION_ID" --settings "$ENSO_HOOKS_JSON" "$@"

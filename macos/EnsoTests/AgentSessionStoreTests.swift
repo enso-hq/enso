@@ -97,8 +97,8 @@ struct AgentSessionStoreTests {
         #"{"v":1,"event":"launch","agent":"\#(agent)","sessionId":"\#(sessionID)","cwd":"\#(cwd)","ts":\#(Int(ts))}"#
     }
 
-    private func hookLine(agent: String, name: String, sessionID: String, extra: String = "", ts: TimeInterval) -> String {
-        #"{"v":1,"event":"hook","agent":"\#(agent)","payload":{"hook_event_name":"\#(name)","session_id":"\#(sessionID)","cwd":"/tmp/proj"\#(extra)},"ts":\#(Int(ts))}"#
+    private func hookLine(agent: String, name: String, sessionID: String, cwd: String = "/tmp/proj", extra: String = "", ts: TimeInterval) -> String {
+        #"{"v":1,"event":"hook","agent":"\#(agent)","payload":{"hook_event_name":"\#(name)","session_id":"\#(sessionID)","cwd":"\#(cwd)"\#(extra)},"ts":\#(Int(ts))}"#
     }
 
     /// Encodes an argv exactly like the wrappers (`printf '%s\0' "$@"`).
@@ -162,6 +162,40 @@ struct AgentSessionStoreTests {
         #expect(record?.cwd == "/elsewhere")
         // The reset wipes the previous session's clean end.
         #expect(record?.endReason == nil)
+    }
+
+    /// Claude's hooks report its shell's current folder, so a `cd sub` during
+    /// the session must not move where the conversation is resumed.
+    @Test func compactionKeepsSessionFolderWhenClaudeChangesDirectory() {
+        var lines = [
+            launchLine(agent: "claude", sessionID: "aaa", ts: 100),
+            hookLine(agent: "claude", name: "SessionStart", sessionID: "aaa", extra: #","source":"startup""#, ts: 101),
+            hookLine(agent: "claude", name: "Stop", sessionID: "aaa", cwd: "/tmp/proj/sub", ts: 200),
+            hookLine(agent: "claude", name: "SessionStart", sessionID: "aaa", cwd: "/tmp/proj/sub", extra: #","source":"compact""#, ts: 300),
+            hookLine(agent: "claude", name: "SessionEnd", sessionID: "aaa", cwd: "/tmp/proj/sub", extra: #","reason":"other""#, ts: 400),
+        ]
+        var record = AgentSessionStore.compactRecord(tabID: UUID(), mapLines: lines)
+        #expect(record?.cwd == "/tmp/proj")
+        #expect(record?.endReason == "other")
+
+        // Resuming from another folder on purpose moves the session there.
+        lines += [
+            #"{"v":1,"event":"user-session","agent":"claude","sessionId":"aaa","cwd":"/elsewhere","ts":500}"#,
+            hookLine(agent: "claude", name: "SessionStart", sessionID: "aaa", cwd: "/elsewhere", extra: #","source":"resume""#, ts: 501),
+            hookLine(agent: "claude", name: "Stop", sessionID: "aaa", cwd: "/elsewhere/sub", ts: 600),
+        ]
+        record = AgentSessionStore.compactRecord(tabID: UUID(), mapLines: lines)
+        #expect(record?.cwd == "/elsewhere")
+    }
+
+    /// Claude can start somewhere other than the wrapper's folder
+    /// (--worktree); its SessionStart is what names the real one.
+    @Test func compactionTakesFolderFromSessionStart() {
+        let record = AgentSessionStore.compactRecord(tabID: UUID(), mapLines: [
+            launchLine(agent: "claude", sessionID: "aaa", ts: 100),
+            hookLine(agent: "claude", name: "SessionStart", sessionID: "aaa", cwd: "/tmp/tree", extra: #","source":"startup""#, ts: 101),
+        ])
+        #expect(record?.cwd == "/tmp/tree")
     }
 
     @Test func compactionRecordsCleanEndAndClearsOnRestart() {
@@ -1002,6 +1036,35 @@ struct AgentSessionStoreTests {
         #expect(store.consumeWakeRestore(forTab: tabID) == nil)
     }
 
+    @Test func sleepingAfterAnExitInALiveTabDoesNotReopenTheSession() throws {
+        let root = try makeRoot()
+        defer { try? fm.removeItem(at: root) }
+        let claudeTab = UUID(), codexTab = UUID()
+        let claudeID = "55555555-8888-8888-8888-888888888888"
+        let codexID = "55555555-9999-9999-9999-999999999999"
+        try writeClaudeTranscript(root: root, sessionID: claudeID)
+        try writeCodexRollout(root: root, sessionID: codexID)
+        let now = Date.now.timeIntervalSince1970
+        let launch = launchLine(agent: "claude", sessionID: claudeID, ts: now)
+        let store = makeStore(root: root)
+        // No quit snapshot: the state after a crash, when a recent Codex
+        // session counts as still running.
+        store.bootstrap(knownTabIDs: [claudeTab, codexTab])
+        try writeMapFile(root: root, tabID: claudeTab, lines: [launch])
+        try writeMapFile(root: root, tabID: codexTab, lines: [
+            hookLine(agent: "codex", name: "SessionStart", sessionID: codexID, ts: now),
+        ])
+        store.recordSleep(forTabs: [claudeTab: .claude], live: [claudeTab])
+        #expect(store.consumeWakeRestore(forTab: claudeTab) != nil)
+
+        // Both agents have exited; the tabs are plain shells again.
+        store.recordSleep(forTabs: [claudeTab: nil, codexTab: nil], live: [claudeTab, codexTab])
+        for tab in [claudeTab, codexTab] {
+            #expect(store.consumeRestore(forTab: tab) == nil)
+            #expect(store.consumeWakeRestore(forTab: tab) == nil)
+        }
+    }
+
     // MARK: - Resume input
 
     @Test func resumeInputPrefixesCdWhenCwdDiffers() throws {
@@ -1051,6 +1114,11 @@ struct AgentLaunchSanitizerTests {
         // Subcommands never restore.
         #expect(claude(["mcp", "list"]) == nil)
         #expect(claude(["doctor"]) == nil)
+        for command in ["attach", "logs", "stop", "kill", "rm", "respawn"] {
+            #expect(claude([command, "abc-123"]) == nil)
+        }
+        // A prompt that only starts with such a word is still a prompt.
+        #expect(claude(["--model", "opus", "stop the dev server"]) == ["--model", "opus"])
     }
 
     @Test func claudeStripsPositionalPromptAndEverythingAfter() {

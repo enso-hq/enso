@@ -449,20 +449,13 @@ enum TerminalTint {
     /// `EnsoTerminalTintScale` default (a launch argument works too).
     static let scaleDefaultsKey = "EnsoTerminalTintScale"
     static let scaleRange: ClosedRange<Double> = 0...4
-    static let scaleDidChange = Notification.Name("EnsoTerminalTintScaleDidChange")
 
-    private(set) static var scale: Double = {
+    static let scale: Double = {
         let defaults = UserDefaults.standard
         guard defaults.object(forKey: scaleDefaultsKey) != nil else { return 1 }
         let value = defaults.double(forKey: scaleDefaultsKey)
         return value.isFinite ? min(scaleRange.upperBound, max(scaleRange.lowerBound, value)) : 1
     }()
-
-    static func setScale(_ value: Double) {
-        scale = min(scaleRange.upperBound, max(scaleRange.lowerBound, value))
-        UserDefaults.standard.set(scale, forKey: scaleDefaultsKey)
-        NotificationCenter.default.post(name: scaleDidChange, object: nil)
-    }
     #else
     static let scale: Double = 1
     #endif
@@ -499,14 +492,6 @@ final class TerminalTintFeed {
                 self.update(driver.tone)
             }
             .store(in: &subscriptions)
-        #if ENSO_DEVTOOLS
-        NotificationCenter.default.publisher(for: TerminalTint.scaleDidChange)
-            .sink { [weak self] _ in
-                guard let self, let driver = self.driver else { return }
-                self.update(driver.tone)
-            }
-            .store(in: &subscriptions)
-        #endif
     }
 
     private func update(_ tone: SpaceChromeTone) {
